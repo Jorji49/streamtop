@@ -184,31 +184,61 @@ async fn aes128_wrong_key_fails_to_decrypt() {
 async fn cdn_redirect_is_followed() {
     let server = MockStreamServer::start_with(MockScenario::CdnRedirect).await;
     let events = run(&server, "/edge.m3u8", 1500).await;
-    assert!(server.requests().iter().any(|r| r == "/origin/live.m3u8"));
+    let requests = server.requests();
+    assert!(requests.iter().any(|r| r == "/origin/live.m3u8"));
+    // The segment URI resolves against the playlist's final URL.
+    assert!(
+        requests.iter().any(|r| r == "/origin/seg.ts"),
+        "{requests:?}"
+    );
+    assert!(!requests.iter().any(|r| r == "/seg.ts"), "{requests:?}");
     assert_eq!(segments(&events), [1]);
     assert!(has_status(&events, StreamStatusKind::Live));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn redirect_loop_ends_in_an_error() {
+async fn redirect_loop_is_reported_and_retried() {
     let server = MockStreamServer::start_with(MockScenario::RedirectLoop).await;
     let started = Instant::now();
     let events = run(&server, "/loop.m3u8", 3000).await;
-    assert!(events
+    let redirect_errors = events
         .iter()
-        .any(|e| matches!(e, StreamEvent::Error(m) if m.contains("redirect"))));
+        .filter(|e| matches!(e, StreamEvent::Error(m) if m.contains("redirect")))
+        .count();
+    // The poller keeps retrying with backoff instead of stopping.
+    assert!(redirect_errors >= 2, "{redirect_errors} redirect errors");
+    assert!(has_status(&events, StreamStatusKind::Degraded));
     assert!(has_status(&events, StreamStatusKind::Error));
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn server_error_at_start_is_reported() {
+async fn server_error_at_start_is_reported_and_retried() {
     let server = MockStreamServer::start_with(MockScenario::ServerError).await;
-    let events = run(&server, "/live.m3u8", 1000).await;
-    assert!(events
+    let events = run(&server, "/live.m3u8", 1500).await;
+    let errors = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::Error(m) if m.contains("503")))
+        .count();
+    assert!(errors >= 3, "{errors} errors");
+    // Degraded first, Error after three failures in a row.
+    assert!(has_status(&events, StreamStatusKind::Degraded));
+    assert!(has_status(&events, StreamStatusKind::Error));
+    assert!(logs(&events).iter().any(|m| m.contains("retry in")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_outage_recovers_without_a_restart() {
+    let server = MockStreamServer::start_with(MockScenario::StartupOutage).await;
+    let events = run(&server, "/live.m3u8", 4000).await;
+    let first_live = events
+        .iter()
+        .position(|e| matches!(e, StreamEvent::Status(s) if s.kind == StreamStatusKind::Live && s.message == "Live"))
+        .expect("the stream went live after the outage");
+    assert!(events[..first_live]
         .iter()
         .any(|e| matches!(e, StreamEvent::Error(m) if m.contains("503"))));
-    assert!(has_status(&events, StreamStatusKind::Error));
+    assert_eq!(segments(&events), [1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

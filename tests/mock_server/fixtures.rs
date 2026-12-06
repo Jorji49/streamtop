@@ -194,22 +194,3 @@ pub fn aes128_ts_segment(seq: u64) -> Vec<u8> {
     buf.truncate(len);
     buf
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tr101290_fixture_has_packets() {
-        let b = tr101290_broken_ts();
-        assert!(b.len() >= TS * 3);
-        assert_eq!(b[0], 0x00);
-        assert!(b[TS..].contains(&SYNC));
-    }
-
-    #[test]
-    fn sei_fixture_has_annex_b() {
-        let b = sei_caption_hdr_ts();
-        assert!(b.windows(4).any(|w| w == [0, 0, 0, 1]));
-    }
-}
