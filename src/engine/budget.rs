@@ -22,7 +22,7 @@ pub struct BudgetOpts {
 }
 
 impl BudgetOpts {
-    pub fn active(&self) -> bool {
+    pub const fn active(&self) -> bool {
         self.max_rtf.is_some()
             || self.max_ttfb_ms.is_some()
             || self.max_cc_errors.is_some()
@@ -49,6 +49,7 @@ pub struct BudgetBreach {
     pub message: String,
 }
 
+#[allow(clippy::too_many_lines)] // one probe window and its budget report
 pub async fn run_budget(
     url: String,
     session: SessionOpts,

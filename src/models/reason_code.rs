@@ -21,10 +21,11 @@ pub enum DiagnosticReasonCode {
     ErrBudgetDriftExceeded,
     ErrDohResolutionFailed,
     ErrCdnSyncSkew,
+    ErrScte35CrcMismatch,
 }
 
 impl DiagnosticReasonCode {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::ErrHttpRedirectLoop => "ERR_HTTP_REDIRECT_LOOP",
             Self::ErrRtfStallRisk => "ERR_RTF_STALL_RISK",
@@ -44,6 +45,7 @@ impl DiagnosticReasonCode {
             Self::ErrBudgetDriftExceeded => "ERR_BUDGET_DRIFT_EXCEEDED",
             Self::ErrDohResolutionFailed => "ERR_DOH_RESOLUTION_FAILED",
             Self::ErrCdnSyncSkew => "ERR_CDN_SYNC_SKEW",
+            Self::ErrScte35CrcMismatch => "ERR_SCTE35_CRC_MISMATCH",
         }
     }
 

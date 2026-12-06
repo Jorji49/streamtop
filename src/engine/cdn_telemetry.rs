@@ -1,5 +1,13 @@
 //! CDN edge header parse, Server-Timing, and multi-origin drift metrics.
 
+// Sequence numbers and latencies are converted to i64 to take signed differences; real values are far below i64::MAX.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
 use crate::models::{CacheVerdict, CdnEdgeInfo, CdnStats, SegmentMetrics};
 
 /// Parsed W3C Server-Timing metrics (ms).

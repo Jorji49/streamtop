@@ -1,5 +1,8 @@
 //! Concurrent multi-CDN edge skew analyzer (`--multi-cdn`).
 
+// Skew and offset milliseconds are converted to i64 for signed arithmetic; they are far below i64::MAX.
+#![allow(clippy::cast_possible_wrap)]
+
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 

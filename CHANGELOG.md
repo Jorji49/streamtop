@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.9.0] - 2026-12-06
+
+### Changed
+
+- `check`, `scte35`, `completions`, and `man` are real subcommands instead of being matched on the first argument. `streamtop URL` still starts the monitor, and `streamtop help` and `streamtop help check` now print help. `--timeout`, `-H`, and `-A` are global: they work before or after a subcommand, so `streamtop -t 5 check list.m3u` and `streamtop check list.m3u -t 5` are the same, and `streamtop --timeout 5 scte35 CUE` no longer fails. Monitor-only options before a subcommand (for example `streamtop --grid check list.m3u`) are still a usage error with exit code 2, with a message that says the option does not apply. `streamtop check --version` prints `streamtop 1.9.0`.
+- `streamtop scte35` checks the CRC-32 of the splice_info_section. A CRC mismatch or a section shorter than its `section_length` still prints the decode, then prints an error and exits 1. `--ignore-crc` prints a warning instead and exits 0. The payload can also be a file: a binary splice_info_section, or a text file with a cue or an HLS tag line.
+- DASH manifests are parsed with `dash-mpd-core` instead of the full `dash-mpd` crate. streamtop only used its parser, and the change removes about 20 crates from the build.
+- Clipboard support is a default `clipboard` feature. `cargo install streamtop --no-default-features` builds without the system clipboard dependency; copy shortcuts then report that the clipboard is unavailable.
+- Release builds use fat LTO, one codegen unit, and stripped symbols. A Linux x86_64 build goes from 21.7 MB to 11.4 MB. Panics still unwind, so a panic in one polling task does not take down the process.
+
+### Added
+
+- Short flags and aliases for the common options. Every long option keeps working.
+  - Monitor: `-g` (`--grid`), `-s` (`--summary`), `-f` (`--summary-format`, or `--format`), `-t` (`--timeout`), `-p` (`--profile`), `-e` (`--export`), `-a` (`--agent`), `-c` (`--compare`), `-F` (`--full-segment`, or `--full`), `-T` (`--tr101290`), `-E` (`--evidence-dir`, or `--evidence`), `-w` (`--webhook`).
+  - Long aliases: `--sei`, `--drm`, `--doh`, `--metrics` (for `--prometheus`), `--otel`, `--alerts`, `--step-summary`, `--max-rtf`, `--max-ttfb`, `--max-cc`, `--max-drift`, `--cdn`, `--max-skew`, `--ua`.
+  - Subcommands: `c` for `check`, `s` for `scte35`, `completion` for `completions`.
+  - `check`: `-a` (`--alive-out`), `-d` (`--fail-on-dead`), `-s` (`--strict`), `--jobs` for `--concurrency`. `scte35`: `-j` (`--json`), `-i` (`--ignore-crc`).
+- `streamtop agent.toml` runs an agent config, the same as `--agent agent.toml`. `--vod` without a value uses the URL argument: `streamtop URL --vod`.
+- `--help` starts with common examples, and the options are grouped (probes, evidence, metrics and alerts, CI budget, multi-CDN).
+- SCTE-35 CRC-32 is checked in live streams too: HLS `#EXT-OATCLS-SCTE35`, `#EXT-X-SCTE35`, and `EXT-X-DATERANGE` `SCTE35-*` attributes, DASH `EventStream` binary payloads, and in-band `emsg` boxes. A bad CRC logs a warning and adds a `SCTE35_CRC` finding with reason code `ERR_SCTE35_CRC_MISMATCH`, once per cue. The cue is still shown.
+
+### Fixed
+
+- Segment, variant, and key URIs are resolved against the final playlist URL after redirects. A playlist served through a CDN redirect used to resolve relative segment paths against the original host.
+- When the first manifest fetch fails (5xx, a redirect loop, DNS or TLS errors), the monitor retries with backoff (doubling from the poll interval up to 30 seconds) and shows the error and the next retry in the UI. It used to stop polling until a restart. Headless `--summary` and `--export` runs keep retrying until `--timeout`, then report FAIL.
+- `EXT-X-DATERANGE` `SCTE35-OUT=0x...` hex payloads were read as Base64 and never decoded.
+- `streamtop --metrics URL` and `--prometheus URL` no longer read the URL as the port number. The port is optional (default 9184), and `--metrics 9200 URL` still sets it.
+- Help and usage errors name the program `streamtop` on Windows too, instead of `streamtop.exe`.
+
+- A relative `#EXT-X-KEY` URI (for example `URI="key.bin"`) is resolved against the playlist URL before the AES-128 key is fetched. It used to fail with "relative URL without a base".
+- `url` is updated to 2.5.9 for RUSTSEC-2026-0592, and a yanked `pin-project-lite` release is replaced.
+
+### Internal
+
+- Unit tests for the HLS poller, the DASH poller, and segment fetching, plus chaos tests that run the real pollers against a local server: slow and missing segments, a frozen playlist, a media sequence gap, missing, short, and wrong AES-128 keys, 5xx responses, redirect loops, a flaky manifest, a CDN redirect, and an outage at startup. The mock server self-tests run once, in their own test binary, instead of once per integration test binary.
+- CI builds and tests on Rust 1.88, the declared `rust-version`, and checks the build without default features.
+- Crate-wide clippy allows for casts and long functions are replaced by allows on the module or item that needs them, with the reason. `container_probe` is split into `emsg`, `fmp4`, `ts`, and `nal` modules, and the CLI moved out of `main.rs`.
+- `deny.toml` explains why the chrono unmaintained notice (RUSTSEC-2026-0543) stays ignored: there is no fixed release, and both m3u8-rs and dash-mpd-core require chrono.
+
 ## [1.8.0] - 2026-11-09
 
 ### Added

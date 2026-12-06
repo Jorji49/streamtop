@@ -1,5 +1,13 @@
 //! Deterministic virtual player: buffer occupancy, rebuffer risk, and ABR ladder behavior.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// The rebuffer percentage is clamped to 0..=100 before the cast to u8.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use crate::models::{VirtualBuffer, BUFFER_STALL_THRESHOLD_SECS};
 
 /// Throughput-based ABR simulation state (one ladder rung at a time).

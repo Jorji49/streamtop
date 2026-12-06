@@ -1,4 +1,7 @@
-//! Binary SCTE-35 splice_info_section decoder (Base64 / Hex / raw bytes).
+//! Binary SCTE-35 `splice_info_section` decoder (Base64 / Hex / raw bytes).
+
+// 90 kHz tick counts (33-bit PTS, 40-bit durations) are converted to f64 seconds; they fit the f64 mantissa.
+#![allow(clippy::cast_precision_loss)]
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -15,7 +18,7 @@ pub enum SpliceCommandType {
 }
 
 impl SpliceCommandType {
-    pub fn from_u8(v: u8) -> Self {
+    pub const fn from_u8(v: u8) -> Self {
         match v {
             0x00 => Self::SpliceNull,
             0x04 => Self::SpliceSchedule,
@@ -27,7 +30,7 @@ impl SpliceCommandType {
         }
     }
 
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::SpliceNull => "Splice Null",
             Self::SpliceSchedule => "Splice Schedule",
@@ -85,18 +88,18 @@ pub struct SpliceInfoSection {
     pub out_of_network_indicator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splice_event_id: Option<u32>,
-    /// PTS time in 90 kHz ticks (SCTE-35 splice_time).
+    /// PTS time in 90 kHz ticks (SCTE-35 `splice_time`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pts_time: Option<u64>,
     /// `pts_time / 90_000` seconds when PTS is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pts_time_secs: Option<f64>,
-    /// SpliceInsert / SpliceSchedule break_duration (90 kHz ticks → seconds).
+    /// `SpliceInsert` / `SpliceSchedule` `break_duration` (90 kHz ticks → seconds).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub break_duration_secs: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub break_auto_return: Option<bool>,
-    /// Number of scheduled splice events (SpliceSchedule).
+    /// Number of scheduled splice events (`SpliceSchedule`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splice_count: Option<u8>,
     pub descriptors: Vec<SegmentationDescriptor>,
@@ -159,7 +162,7 @@ impl SpliceInfoSection {
     }
 }
 
-pub fn upid_type_name(id: u8) -> &'static str {
+pub const fn upid_type_name(id: u8) -> &'static str {
     // SCTE-35 Table 21 (segmentation_upid_type).
     match id {
         0x00 => "Not Used",
@@ -245,6 +248,10 @@ pub fn decode_scte35_payload(raw: &str) -> Option<Vec<u8>> {
     if s.is_empty() {
         return None;
     }
+    // A `0x` hexadecimal-sequence can also be valid Base64; read it as hex.
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return decode_hex_payload(hex);
+    }
     if let Ok(bytes) = B64.decode(s) {
         if !bytes.is_empty() && (bytes[0] == 0xfc || bytes[0] == 0x00) {
             return Some(bytes);
@@ -253,6 +260,10 @@ pub fn decode_scte35_payload(raw: &str) -> Option<Vec<u8>> {
             return Some(bytes);
         }
     }
+    decode_hex_payload(s)
+}
+
+fn decode_hex_payload(s: &str) -> Option<Vec<u8>> {
     let hex: String = s.chars().filter(char::is_ascii_hexdigit).collect();
     if hex.len() >= 28 && hex.len().is_multiple_of(2) {
         let mut out = Vec::with_capacity(hex.len() / 2);
@@ -318,7 +329,7 @@ pub fn decode_cli_input(raw: &str) -> Result<Vec<u8>, String> {
 /// Multi-line, human-readable view of a decoded section for `streamtop scte35`.
 pub fn render_text(sec: &SpliceInfoSection) -> String {
     use std::fmt::Write as _;
-    fn yn(b: bool) -> &'static str {
+    const fn yn(b: bool) -> &'static str {
         if b {
             "yes"
         } else {
@@ -452,6 +463,92 @@ fn attr_quoted(line: &str, key: &str) -> Option<String> {
     )
 }
 
+/// CRC-32/MPEG-2 (polynomial 0x04C11DB7, initial value 0xFFFFFFFF, no
+/// reflection, no final XOR), the checksum MPEG-2 PSI and SCTE-35 sections use.
+pub fn crc32_mpeg2(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in data {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x04C1_1DB7
+            };
+        }
+    }
+    crc
+}
+
+/// Result of checking the `CRC_32` field at the end of a `splice_info_section`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scte35Crc {
+    /// The stored `CRC_32` matches the section bytes.
+    Valid,
+    /// The stored `CRC_32` does not match the section bytes.
+    Mismatch { stored: u32, computed: u32 },
+    /// The input is shorter than `3 + section_length`, so the `CRC_32` field
+    /// is missing or cut off.
+    Truncated {
+        declared_len: usize,
+        actual_len: usize,
+    },
+}
+
+impl Scte35Crc {
+    /// One-line description of a CRC problem, or `None` when the CRC is valid.
+    pub fn problem(self) -> Option<String> {
+        match self {
+            Self::Valid => None,
+            Self::Mismatch { stored, computed } => Some(format!(
+                "SCTE-35 CRC_32 mismatch (stored 0x{stored:08X}, computed 0x{computed:08X})"
+            )),
+            Self::Truncated {
+                declared_len,
+                actual_len,
+            } => Some(format!(
+                "SCTE-35 section cut off ({actual_len} of {declared_len} bytes), CRC_32 missing"
+            )),
+        }
+    }
+}
+
+/// Decode a `splice_info_section` and check its `CRC_32`.
+pub fn parse_scte35_checked(data: &[u8]) -> Option<(SpliceInfoSection, Scte35Crc)> {
+    let section = parse_scte35_bytes(data)?;
+    Some((section, check_scte35_crc(data)))
+}
+
+/// Check the `CRC_32` of a `splice_info_section`. Bytes after
+/// `3 + section_length` (for example MPEG-TS stuffing) are ignored.
+pub fn check_scte35_crc(data: &[u8]) -> Scte35Crc {
+    if data.len() < 3 {
+        return Scte35Crc::Truncated {
+            declared_len: 3,
+            actual_len: data.len(),
+        };
+    }
+    let section_length = ((usize::from(data[1]) & 0x0f) << 8) | usize::from(data[2]);
+    let declared_len = 3 + section_length;
+    // A section must hold at least its 3-byte header and the 4-byte CRC.
+    if declared_len < 7 || data.len() < declared_len {
+        return Scte35Crc::Truncated {
+            declared_len,
+            actual_len: data.len(),
+        };
+    }
+    let body = &data[..declared_len - 4];
+    let tail = &data[declared_len - 4..declared_len];
+    let stored = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+    let computed = crc32_mpeg2(body);
+    if stored == computed {
+        Scte35Crc::Valid
+    } else {
+        Scte35Crc::Mismatch { stored, computed }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // fields are read in section order
 pub fn parse_scte35_bytes(data: &[u8]) -> Option<SpliceInfoSection> {
     if data.len() > crate::models::MAX_SCTE35_BYTES {
         return None;
@@ -658,11 +755,11 @@ fn parse_splice_time(data: &[u8]) -> (Option<u64>, usize) {
         if data.len() < 5 {
             return (None, data.len());
         }
-        let pts = (((data[0] as u64) & 0x01) << 32)
-            | ((data[1] as u64) << 24)
-            | ((data[2] as u64) << 16)
-            | ((data[3] as u64) << 8)
-            | data[4] as u64;
+        let pts = ((u64::from(data[0]) & 0x01) << 32)
+            | (u64::from(data[1]) << 24)
+            | (u64::from(data[2]) << 16)
+            | (u64::from(data[3]) << 8)
+            | u64::from(data[4]);
         (Some(pts), 5)
     } else {
         (None, 1)
@@ -672,14 +769,15 @@ fn parse_splice_time(data: &[u8]) -> (Option<u64>, usize) {
 fn read_break_duration(data: &[u8]) -> Option<(u64, bool)> {
     let bytes = crate::engine::slice_util::subslice_len(data, 0, 5)?;
     let auto_return = bytes[0] & 0x80 != 0;
-    let ticks = (((bytes[0] as u64) & 0x01) << 32)
-        | ((bytes[1] as u64) << 24)
-        | ((bytes[2] as u64) << 16)
-        | ((bytes[3] as u64) << 8)
-        | bytes[4] as u64;
+    let ticks = ((u64::from(bytes[0]) & 0x01) << 32)
+        | (u64::from(bytes[1]) << 24)
+        | (u64::from(bytes[2]) << 16)
+        | (u64::from(bytes[3]) << 8)
+        | u64::from(bytes[4]);
     Some((ticks, auto_return))
 }
 
+#[allow(clippy::too_many_lines)] // fields are read in descriptor order
 fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> {
     if body.len() < 12 {
         return None;
@@ -731,11 +829,11 @@ fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> 
         if off + 5 > body.len() {
             return None;
         }
-        let ticks = ((body[off] as u64) << 32)
-            | ((body[off + 1] as u64) << 24)
-            | ((body[off + 2] as u64) << 16)
-            | ((body[off + 3] as u64) << 8)
-            | body[off + 4] as u64;
+        let ticks = (u64::from(body[off]) << 32)
+            | (u64::from(body[off + 1]) << 24)
+            | (u64::from(body[off + 2]) << 16)
+            | (u64::from(body[off + 3]) << 8)
+            | u64::from(body[off + 4]);
         duration_secs = Some(ticks as f64 / 90_000.0);
         off += 5;
     }
@@ -804,9 +902,14 @@ fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> 
 
 /// Parse a tag line into a decoded section when a binary payload is present.
 pub fn parse_scte35_tag(line: &str) -> Option<SpliceInfoSection> {
+    parse_scte35_tag_checked(line).map(|(section, _)| section)
+}
+
+/// Like [`parse_scte35_tag`], and also check the section's `CRC_32`.
+pub fn parse_scte35_tag_checked(line: &str) -> Option<(SpliceInfoSection, Scte35Crc)> {
     let payload = extract_payload_from_tag(line)?;
     let bytes = decode_scte35_payload(&payload)?;
-    parse_scte35_bytes(&bytes)
+    parse_scte35_checked(&bytes)
 }
 
 #[cfg(test)]
@@ -1076,5 +1179,57 @@ mod cli_tests {
         assert_eq!(sec.break_auto_return, Some(true));
         assert!((sec.break_duration_secs.unwrap() - 60.293_566_666).abs() < 1e-3);
         assert!(render_text(&sec).contains("out_of_network      yes"));
+    }
+
+    #[test]
+    fn crc32_mpeg2_check_value() {
+        // Standard check value for CRC-32/MPEG-2 over "123456789".
+        assert_eq!(crc32_mpeg2(b"123456789"), 0x0376_E6E7);
+    }
+
+    #[test]
+    fn crc_valid_for_reference_sections() {
+        for b64 in [INSERT_B64, TS_B64] {
+            let bytes = decode_scte35_payload(b64).expect("decode");
+            assert_eq!(check_scte35_crc(&bytes), Scte35Crc::Valid, "{b64}");
+        }
+    }
+
+    #[test]
+    fn crc_mismatch_when_a_byte_flips() {
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        bytes[20] ^= 0x01;
+        assert!(matches!(
+            check_scte35_crc(&bytes),
+            Scte35Crc::Mismatch { .. }
+        ));
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        match check_scte35_crc(&bytes) {
+            Scte35Crc::Mismatch { stored, computed } => assert_ne!(stored, computed),
+            other => panic!("expected mismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crc_ignores_trailing_stuffing() {
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        bytes.extend_from_slice(&[0xff; 8]);
+        assert_eq!(check_scte35_crc(&bytes), Scte35Crc::Valid);
+    }
+
+    #[test]
+    fn crc_reports_truncated_sections() {
+        let bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        assert!(matches!(
+            check_scte35_crc(&bytes[..bytes.len() - 2]),
+            Scte35Crc::Truncated { .. }
+        ));
+        assert!(matches!(check_scte35_crc(&[]), Scte35Crc::Truncated { .. }));
+        assert!(matches!(
+            check_scte35_crc(&[0xfc, 0x00, 0x01, 0x00]),
+            Scte35Crc::Truncated { .. }
+        ));
     }
 }

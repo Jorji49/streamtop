@@ -8,7 +8,7 @@ pub struct MiddleboxHints {
 }
 
 impl MiddleboxHints {
-    pub fn reason_code(self) -> Option<&'static str> {
+    pub const fn reason_code(self) -> Option<&'static str> {
         if self.tcp_reset_suspected {
             Some(DiagnosticReasonCode::ErrTcpIoReset.as_str())
         } else {
@@ -18,7 +18,7 @@ impl MiddleboxHints {
 }
 
 /// Heuristic: TCP connect succeeded but transfer ended before any bytes with I/O error class.
-pub fn classify_transport_failure(
+pub const fn classify_transport_failure(
     connected: bool,
     bytes_received: u64,
     io_error: bool,

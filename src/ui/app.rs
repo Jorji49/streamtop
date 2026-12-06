@@ -70,6 +70,7 @@ pub enum UiMode {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent command-line switches
 pub struct SessionOpts {
     pub headers: Vec<String>,
     pub user_agent: Option<String>,
@@ -92,6 +93,7 @@ pub struct SessionOpts {
     pub evidence: Option<crate::engine::evidence::EvidenceHandle>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent UI toggles
 pub struct App {
     pub source_url: String,
     pub active_url: String,
@@ -424,6 +426,7 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per key binding
     fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
@@ -582,7 +585,7 @@ impl App {
 
     fn copy_curl_to_clipboard(&mut self) {
         let cmd = self.build_curl_command();
-        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(cmd.clone())) {
+        match crate::ui::copy_to_clipboard(&cmd) {
             Ok(()) => {
                 self.toast = Some((
                     "[Copied cURL to clipboard!]".into(),
@@ -717,6 +720,7 @@ impl App {
         );
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per StreamEvent variant
     fn apply_event(&mut self, event: StreamEvent) {
         match event {
             StreamEvent::Status(status) => self.status = status,

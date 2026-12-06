@@ -53,14 +53,14 @@ pub fn is_blocked_hostname(host: &str) -> bool {
         }
 }
 
-pub fn is_blocked_ip(ip: IpAddr) -> bool {
+pub const fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_v4(v4),
         IpAddr::V6(v6) => is_blocked_v6(v6),
     }
 }
 
-fn is_blocked_v4(ip: Ipv4Addr) -> bool {
+const fn is_blocked_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     ip.is_loopback()
         || ip.is_private()
@@ -72,7 +72,7 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
         || o[0] == 0
 }
 
-fn is_blocked_v6(ip: Ipv6Addr) -> bool {
+const fn is_blocked_v6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() {
         return true;
     }

@@ -46,6 +46,7 @@ pub async fn run_report_export(
     Ok(ExitCode::SUCCESS)
 }
 
+#[allow(clippy::too_many_lines)] // gathers every report section in one pass
 async fn collect_report_data(
     url: String,
     session: SessionOpts,

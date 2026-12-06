@@ -1,5 +1,8 @@
 //! OTLP/HTTP JSON trace export with W3C `traceparent` propagation.
 
+// Counters are exported as OTLP doubles; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

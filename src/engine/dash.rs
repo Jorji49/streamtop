@@ -1,10 +1,20 @@
 //! DASH MPD parsing.
 
+// MPD durations, timescales and segment indexes are converted between integer ticks and f64 seconds; values come from the manifest and are far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Period counts fit u32; signed differences of millisecond values use i64.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use color_eyre::eyre::{eyre, Result};
-use dash_mpd::{
+use dash_mpd_core::{
     is_audio_adaptation, is_video_adaptation, parse, AdaptationSet, Period, Representation,
 };
 use url::Url;
@@ -37,7 +47,7 @@ pub struct DashSummary {
     pub drm: DrmInfo,
     pub ll_dash: LlDashInfo,
     /// Newest available media segment of the probed Representation, for
-    /// dynamic MPDs that use a SegmentTemplate.
+    /// dynamic MPDs that use a `SegmentTemplate`.
     pub live_edge: Option<DashLiveEdge>,
 }
 
@@ -86,6 +96,7 @@ pub fn parse_dash_mpd(xml: &str, base: &Url) -> Result<DashSummary> {
     parse_dash_mpd_at(xml, base, chrono::Utc::now().timestamp_millis())
 }
 
+#[allow(clippy::too_many_lines)] // one walk over the MPD fills every summary field
 fn parse_dash_mpd_at(xml: &str, base: &Url, now_unix_ms: i64) -> Result<DashSummary> {
     let mpd = parse(xml).map_err(|e| eyre!("DASH MPD parse error: {e}"))?;
 
@@ -322,7 +333,7 @@ fn parse_period(period: &Period, root: &Url, clock: Option<LiveClock>) -> Period
     }
 }
 
-fn merge_drm(into: &mut DrmInfo, protections: &[dash_mpd::ContentProtection]) {
+fn merge_drm(into: &mut DrmInfo, protections: &[dash_mpd_core::ContentProtection]) {
     for cp in protections {
         let la = cp
             .laurl
@@ -385,7 +396,7 @@ pub fn classify_content_protection(scheme: &str) -> Option<DrmInfo> {
     })
 }
 
-fn duration_secs(d: &Duration) -> f64 {
+const fn duration_secs(d: &Duration) -> f64 {
     d.as_secs_f64()
 }
 
@@ -550,7 +561,7 @@ fn live_edge_segment(
     })
 }
 
-/// Replace `$Name$` and `$Name%0Nd$` in a SegmentTemplate string.
+/// Replace `$Name$` and `$Name%0Nd$` in a `SegmentTemplate` string.
 fn substitute_template_var(tmpl: &str, name: &str, value: u64) -> String {
     let mut out = String::with_capacity(tmpl.len());
     let mut rest = tmpl;
@@ -627,7 +638,53 @@ pub fn scan_ll_dash_xml(xml: &str) -> LlDashInfo {
     info
 }
 
-/// Parse MPD `<EventStream>` / `<Event>` for SCTE-35 / ad markers (manifest-only, zero-decode).
+/// Text between an `<Event ...>` start tag and its `</Event>`, or "" for a
+/// self-closing event.
+fn event_content<'a>(block: &'a str, block_lower: &str, tag: &str, tag_end: usize) -> &'a str {
+    if tag.ends_with("/>") || tag_end >= block.len() {
+        return "";
+    }
+    let close = block_lower[tag_end..]
+        .find("</event")
+        .map_or(block.len(), |i| tag_end + i);
+    let next_open = block_lower[tag_end..]
+        .find("<event")
+        .map_or(block.len(), |i| tag_end + i);
+    &block[tag_end..close.min(next_open)]
+}
+
+/// Base64 `splice_info_section` carried by a DASH event: the text of a
+/// `<Binary>` element (`urn:scte:scte35:2014:xml+bin`, any namespace prefix),
+/// or the whole event body for a `...:bin` scheme.
+fn scte35_binary_payload(content: &str, scheme: &str) -> Option<String> {
+    let lower = content.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("binary") {
+        let at = from + i;
+        let before = lower[..at].chars().last();
+        let after = lower[at + 6..].chars().next();
+        let opens_tag = matches!(before, Some('<' | ':')) && matches!(after, Some('>' | ' '));
+        if opens_tag && !lower[..at].ends_with("</") {
+            let start = content[at..].find('>').map(|j| at + j + 1)?;
+            let end = content[start..]
+                .find('<')
+                .map_or(content.len(), |j| start + j);
+            let text: String = content[start..end].split_whitespace().collect();
+            return (!text.is_empty()).then_some(text);
+        }
+        from = at + 6;
+    }
+    if scheme.contains("scte35") && scheme.ends_with(":bin") {
+        let text: String = content.split_whitespace().collect();
+        if !text.is_empty() && !text.contains('<') {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// Parse MPD `<EventStream>` / `<Event>` for SCTE-35 / ad markers. A binary
+/// `splice_info_section` in an event is decoded and its `CRC_32` checked.
 pub fn extract_dash_ad_events(xml: &str) -> Vec<AdBreakInfo> {
     let lower = xml.to_ascii_lowercase();
     if !lower.contains("eventstream") {
@@ -674,13 +731,25 @@ pub fn extract_dash_ad_events(xml: &str) -> Vec<AdBreakInfo> {
             let id = parse_xml_attr_string(tag, "id");
             let duration_ticks = parse_xml_attr_u64(tag, "duration");
             let dur_secs = duration_ticks.map(|d| d as f64 / timescale as f64);
-            let summary = format!(
+            let mut summary = format!(
                 "DASH EventStream {}{}",
                 scheme,
                 id.as_deref()
                     .map(|i| format!(" id={i}"))
                     .unwrap_or_default()
             );
+            let content = event_content(block, &block_lower, tag, tag_end);
+            let decoded = scte35_binary_payload(content, &scheme)
+                .and_then(|b64| crate::engine::scte35::decode_scte35_payload(&b64))
+                .and_then(|bytes| crate::engine::scte35::parse_scte35_checked(&bytes));
+            let (scte35_binary, scte35_crc_error) = match decoded {
+                Some((section, crc)) => {
+                    let line = section.summary_line();
+                    summary = format!("{summary} | {line}");
+                    (Some(line), crc.problem())
+                }
+                None => (None, None),
+            };
             out.push(AdBreakInfo {
                 kind: "DASH-Event".into(),
                 id,
@@ -689,7 +758,8 @@ pub fn extract_dash_ad_events(xml: &str) -> Vec<AdBreakInfo> {
                 remaining_secs: dur_secs,
                 summary: summary.clone(),
                 active: dur_secs.is_some_and(|d| d > 0.0),
-                scte35_binary: None,
+                scte35_binary,
+                scte35_crc_error,
             });
             ev_from = tag_end;
         }
@@ -764,12 +834,12 @@ fn iso8601_duration_to_ms(s: &str) -> Option<u64> {
     Some((secs * 1000.0).round() as u64)
 }
 
-/// Compare measured segment latency against ServiceDescription target.
-pub fn ll_dash_production_drift(target_ms: u64, measured_ms: u64) -> i64 {
+/// Compare measured segment latency against `ServiceDescription` target.
+pub const fn ll_dash_production_drift(target_ms: u64, measured_ms: u64) -> i64 {
     measured_ms as i64 - target_ms as i64
 }
 
-fn extract_cenc_pssh(cp: &dash_mpd::ContentProtection) -> Option<String> {
+fn extract_cenc_pssh(cp: &dash_mpd_core::ContentProtection) -> Option<String> {
     cp.cenc_pssh
         .iter()
         .find_map(|p| p.content.clone().filter(|s| !s.trim().is_empty()))
@@ -1033,5 +1103,45 @@ mod tests {
         assert_eq!(ads.len(), 1);
         assert_eq!(ads[0].kind, "DASH-Event");
         assert!(ads[0].active);
+    }
+
+    #[test]
+    fn mpd_event_binary_scte35_crc_is_checked() {
+        let mpd = |payload: &str| {
+            format!(
+                r#"<MPD><Period><EventStream schemeIdUri="urn:scte:scte35:2014:xml+bin" timescale="90000">
+<Event presentationTime="0" duration="2700000" id="1"><scte35:Signal><scte35:Binary>{payload}</scte35:Binary></scte35:Signal></Event>
+</EventStream></Period></MPD>"#
+            )
+        };
+        let good = extract_dash_ad_events(&mpd(
+            "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo=",
+        ));
+        assert_eq!(good.len(), 1);
+        assert!(good[0].scte35_binary.is_some());
+        assert!(good[0].scte35_crc_error.is_none());
+
+        let bad = extract_dash_ad_events(&mpd(
+            "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=",
+        ));
+        assert!(bad[0].scte35_binary.is_some(), "still decoded");
+        assert!(bad[0]
+            .scte35_crc_error
+            .as_deref()
+            .is_some_and(|m| m.contains("mismatch")));
+    }
+
+    #[test]
+    fn mpd_event_with_a_bare_bin_payload_is_checked() {
+        let xml = r#"<MPD><EventStream schemeIdUri="urn:scte:scte35:2013:bin">
+<Event duration="0" id="2">
+  /DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=
+</Event>
+<Event duration="0" id="3"/>
+</EventStream></MPD>"#;
+        let events = extract_dash_ad_events(xml);
+        assert_eq!(events.len(), 2);
+        assert!(events[0].scte35_crc_error.is_some());
+        assert!(events[1].scte35_binary.is_none());
     }
 }

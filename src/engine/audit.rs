@@ -1,5 +1,8 @@
 //! Concurrent channel audit: range-probe each entry in a lineup.
 
+// RANGE_PROBE_BYTES is a 64 KiB constant, so the cast to usize cannot truncate.
+#![allow(clippy::cast_possible_truncation)]
+
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -305,7 +308,7 @@ fn last_segment_url(
         .map_or_else(|_| seg.uri.clone(), |u| u.to_string()))
 }
 
-fn normalize_status(status: u16) -> u16 {
+const fn normalize_status(status: u16) -> u16 {
     if status == 206 {
         200
     } else {
@@ -373,7 +376,7 @@ async fn range_probe(client: &Client, url: &str) -> Result<(u16, u64, String)> {
     if let Some(path) = local_path_from_url(url) {
         let started = Instant::now();
         let _ = read_file_prefix(&path, (RANGE_PROBE_BYTES as usize).saturating_add(1)).await?;
-        let ttfb = started.elapsed().as_millis() as u64;
+        let ttfb = crate::engine::num::millis(started.elapsed());
         return Ok((200, ttfb, "Local · ORIGIN?".into()));
     }
 
@@ -386,7 +389,7 @@ async fn range_probe(client: &Client, url: &str) -> Result<(u16, u64, String)> {
         .await
         .wrap_err_with(|| format!("probe {url}"))?;
     let status = response.status().as_u16();
-    let ttfb = started.elapsed().as_millis() as u64;
+    let ttfb = crate::engine::num::millis(started.elapsed());
     let cdn = parse_cdn_headers(response.headers()).badge();
     let _ =
         read_response_bytes_limited(response, (RANGE_PROBE_BYTES as usize).saturating_add(1)).await;

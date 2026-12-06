@@ -3,6 +3,9 @@
 //! Bundles are rate-limited and size-capped. Sensitive headers (`Authorization`, `Cookie`, and
 //! similar) and secret-bearing URLs are redacted before anything is written.
 
+// max_segment_bytes is capped at 4 MiB by EvidenceSettings, so it fits usize.
+#![allow(clippy::cast_possible_truncation)]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,7 +180,7 @@ pub struct EvidenceBudget {
 }
 
 impl EvidenceBudget {
-    pub fn new(max_total_bytes: u64, max_dumps: u32) -> Self {
+    pub const fn new(max_total_bytes: u64, max_dumps: u32) -> Self {
         Self {
             total_bytes: 0,
             dumps: 0,
@@ -186,7 +189,7 @@ impl EvidenceBudget {
         }
     }
 
-    fn try_reserve(&mut self, bytes: u64) -> bool {
+    const fn try_reserve(&mut self, bytes: u64) -> bool {
         if self.dumps >= self.max_dumps {
             return false;
         }
@@ -198,7 +201,7 @@ impl EvidenceBudget {
         true
     }
 
-    fn rollback(&mut self, bytes: u64) {
+    const fn rollback(&mut self, bytes: u64) {
         self.total_bytes = self.total_bytes.saturating_sub(bytes);
         self.dumps = self.dumps.saturating_sub(1);
     }
@@ -469,7 +472,7 @@ impl EvidenceRecorder {
         }
     }
 
-    pub fn saves_segment_bytes(&self) -> bool {
+    pub const fn saves_segment_bytes(&self) -> bool {
         self.handle.config.segments > 0
     }
 

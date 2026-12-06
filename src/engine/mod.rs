@@ -26,6 +26,7 @@ pub mod metrics;
 pub mod middlebox;
 pub mod multi_cdn;
 pub mod network_trace;
+pub mod num;
 pub mod otel;
 pub mod playlist_parser;
 pub mod poller;

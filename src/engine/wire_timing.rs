@@ -1,5 +1,8 @@
 //! Cross-segment wire timing continuity and manifest duration checks.
 
+// Tick deltas are converted to f64 seconds; they fit the f64 mantissa.
+#![allow(clippy::cast_precision_loss)]
+
 use crate::models::WireTimingInfo;
 
 const PTS33_MOD: u64 = 1 << 33;
@@ -49,7 +52,7 @@ impl WireTimingTracker {
                 if delta > ROLLOVER_THRESHOLD_TICKS {
                     timing.pts_rollover_suspect = true;
                 } else if delta > 0 {
-                    let scale = timing.moof_timescale.unwrap_or(1).max(1) as f64;
+                    let scale = f64::from(timing.moof_timescale.unwrap_or(1).max(1));
                     let gap_sec = delta as f64 / scale;
                     if gap_sec > 30.0 {
                         timing.pts_discontinuity = true;

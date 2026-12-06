@@ -232,13 +232,13 @@ fn parse_atsc_a53(data: &[u8], out: &mut SeiProbeResult) {
     }
 }
 
-fn parse_mastering_display(payload: &[u8], out: &mut SeiProbeResult) {
+const fn parse_mastering_display(payload: &[u8], out: &mut SeiProbeResult) {
     if payload.len() >= 24 {
         out.hdr10_present = true;
     }
 }
 
-fn parse_content_light_level(payload: &[u8], out: &mut SeiProbeResult) {
+const fn parse_content_light_level(payload: &[u8], out: &mut SeiProbeResult) {
     if payload.len() >= 4 {
         out.max_cll = Some(u16::from_be_bytes([payload[0], payload[1]]));
         out.max_fall = Some(u16::from_be_bytes([payload[2], payload[3]]));
@@ -262,7 +262,7 @@ fn parse_h264_sps_vui(nal: &[u8], out: &mut SeiProbeResult) {
     }
 }
 
-fn parse_h265_vui(_nal: &[u8], out: &mut SeiProbeResult) {
+const fn parse_h265_vui(_nal: &[u8], out: &mut SeiProbeResult) {
     // Simplified HLG hint when HEVC SPS present in probe window
     out.hlg_present = out.hlg_present || out.hdr10_present;
 }

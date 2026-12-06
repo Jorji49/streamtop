@@ -90,14 +90,14 @@ pub async fn probe_whep(
         .await
         .wrap_err_with(|| format!("WHEP POST failed: {endpoint}"))?;
     let http_status = response.status().as_u16();
-    let signaling_ttfb_ms = started.elapsed().as_millis() as u64;
+    let signaling_ttfb_ms = crate::engine::num::millis(started.elapsed());
     let location = response
         .headers()
         .get(reqwest::header::LOCATION)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let body = response.text().await.unwrap_or_default();
-    let download_ms = started.elapsed().as_millis() as u64;
+    let download_ms = crate::engine::num::millis(started.elapsed());
     let answer_ok = matches!(http_status, 200 | 201) && !body.is_empty();
     let mut report = WhepProbeReport {
         endpoint: endpoint.to_string(),

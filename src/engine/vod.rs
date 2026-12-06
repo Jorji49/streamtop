@@ -1,5 +1,8 @@
 //! VOD inspection: one-shot playlist/MPD tree crawl without live polling.
 
+// Issue counts fit u32.
+#![allow(clippy::cast_possible_truncation)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -317,7 +320,7 @@ async fn range_probe(client: Arc<Client>, url: &str) -> Result<(u64, u16, String
     if !(status == 200 || status == 206) {
         return Err(format!("HTTP {status} for {}", redact_url(url)));
     }
-    let ttfb = started.elapsed().as_millis() as u64;
+    let ttfb = crate::engine::num::millis(started.elapsed());
     let cdn = crate::engine::linter::parse_cdn_headers(response.headers()).badge();
     let _ = response
         .bytes()

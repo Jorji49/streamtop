@@ -1,3 +1,11 @@
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Millisecond targets are converted to i64 to compare with signed drift.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{eyre, Result};
@@ -122,7 +130,7 @@ impl ManifestPoller {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one MPD refresh: parse, diagnostics and segment probe
     pub(super) async fn poll_dash_once(
         &self,
         linter: &mut SpecLinter,
@@ -136,9 +144,12 @@ impl ManifestPoller {
         last_period_id: &mut Option<String>,
         last_edge_key: &mut Option<u64>,
     ) -> Result<(u64, Option<f64>, bool)> {
-        let (body, _) = self.fetch_manifest(self.source_url.as_str()).await?;
+        let (body, _, final_url) = self.fetch_manifest(self.source_url.as_str()).await?;
+        // Segment and BaseURL references resolve against the URL the MPD
+        // came from after redirects.
+        let mpd_url = final_url.unwrap_or_else(|| self.source_url.clone());
         let xml = String::from_utf8_lossy(&body);
-        let summary = parse_dash_mpd(&xml, &self.source_url)?;
+        let summary = parse_dash_mpd(&xml, &mpd_url)?;
 
         for issue in crate::engine::dash::audit_multi_period_mpd(&xml, &summary) {
             self.emit_log(LogLevel::Warn, DiagCategory::Rfc, issue);
@@ -240,7 +251,7 @@ impl ManifestPoller {
         let window_segments = if window_secs > 0.0 && seg_hint > 0.0 {
             (window_secs / f64::from(seg_hint))
                 .round()
-                .clamp(0.0, u32::MAX as f64) as u32
+                .clamp(0.0, f64::from(u32::MAX)) as u32
         } else {
             0
         };
@@ -259,6 +270,9 @@ impl ManifestPoller {
                 if let Ok(mut slot) = self.last_active_ad.lock() {
                     *slot = Some(ad.clone());
                 }
+            }
+            if let Some(problem) = &ad.scte35_crc_error {
+                self.report_scte35_crc("DASH EventStream", &ad.summary, problem);
             }
             self.emit_log(LogLevel::Warn, DiagCategory::Ad, ad.summary.clone());
             self.send_event(StreamEvent::AdBreak(ad));
@@ -292,8 +306,7 @@ impl ManifestPoller {
                 ),
             );
             if self.probe_drm {
-                self.probe_drm_license(&mut dash_drm, &self.source_url)
-                    .await;
+                self.probe_drm_license(&mut dash_drm, &mpd_url).await;
             }
         }
 
@@ -488,4 +501,160 @@ impl ManifestPoller {
 fn plausible_wall_clock_ms(ms: i64) -> bool {
     let now = chrono::Utc::now().timestamp_millis();
     (now - ms).abs() <= 3_600_000
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::super::test_support::{logs, poller, run_for, spawn_server, Canned};
+    use super::plausible_wall_clock_ms;
+    use crate::models::{StreamEvent, StreamStatusKind};
+
+    const LIVE_MPD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT2S"
+     minBufferTime="PT2S" availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT1H">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="2000000" width="1280" height="720" codecs="avc1.4d401f">
+        <SegmentTemplate timescale="90000" duration="180000" media="v_$Number$.m4s" initialization="init.mp4" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+
+    /// `ftyp` + empty `moof`, enough for the probe to call it fMP4.
+    fn fmp4_bytes() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&[0, 0, 0, 16]);
+        b.extend_from_slice(b"ftypiso6");
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 8]);
+        b.extend_from_slice(b"moof");
+        b
+    }
+
+    #[test]
+    fn wall_clock_plausibility() {
+        let now = chrono::Utc::now().timestamp_millis();
+        assert!(plausible_wall_clock_ms(now));
+        assert!(plausible_wall_clock_ms(now - 59 * 60 * 1000));
+        assert!(!plausible_wall_clock_ms(now - 2 * 3_600_000));
+        assert!(!plausible_wall_clock_ms(0));
+    }
+
+    #[tokio::test]
+    async fn live_mpd_is_polled_and_a_segment_probed() {
+        let routes = HashMap::from([
+            ("/live.mpd", Canned::ok(LIVE_MPD, "application/dash+xml")),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(logs(&events).iter().any(|m| m == "Protocol: DASH"));
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Segment(_))));
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert!(
+            paths.iter().filter(|p| *p == "/live.mpd").count() >= 2,
+            "{paths:?}"
+        );
+        assert!(paths.iter().any(|p| p.starts_with("/v_")
+            && std::path::Path::new(p)
+                .extension()
+                .is_some_and(|e| e == "m4s")));
+    }
+
+    #[tokio::test]
+    async fn missing_dash_segments_degrade_the_stream() {
+        let routes = HashMap::from([("/live.mpd", Canned::ok(LIVE_MPD, "application/dash+xml"))]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Status(s) if s.kind == StreamStatusKind::Degraded && s.message.contains("404")
+        )));
+    }
+
+    #[tokio::test]
+    async fn broken_mpd_is_reported_and_polling_continues() {
+        let routes = HashMap::from([(
+            "/live.mpd",
+            Canned::ok("<MPD type=\"dynamic\"><Period>", "application/dash+xml"),
+        )]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Error(_))));
+        let polls = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == "/live.mpd")
+            .count();
+        assert!(
+            polls >= 2,
+            "poller stopped after a parse error ({polls} polls)"
+        );
+    }
+
+    #[tokio::test]
+    async fn segments_resolve_against_the_redirected_mpd() {
+        let routes = HashMap::from([
+            (
+                "/edge/live.mpd",
+                Canned {
+                    status: 302,
+                    body: Vec::new(),
+                    content_type: "text/plain",
+                    headers: vec![("location", "/origin/dash/live.mpd")],
+                },
+            ),
+            (
+                "/origin/dash/live.mpd",
+                Canned::ok(LIVE_MPD, "application/dash+xml"),
+            ),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/edge/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Segment(_))));
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert!(
+            paths.iter().any(|p| p.starts_with("/origin/dash/v_")),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.starts_with("/edge/v_")),
+            "{paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_scte35_crc_in_an_mpd_event_warns() {
+        // Same section as the `streamtop scte35` example, last CRC byte changed.
+        let mpd = LIVE_MPD.replace(
+            "<Period id=\"p0\" start=\"PT0S\">",
+            "<Period id=\"p0\" start=\"PT0S\">\n    <EventStream schemeIdUri=\"urn:scte:scte35:2014:xml+bin\" timescale=\"90000\">\n      <Event presentationTime=\"0\" duration=\"2700000\" id=\"7\"><Signal xmlns=\"http://www.scte.org/schemas/35/2016\"><Binary>/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=</Binary></Signal></Event>\n    </EventStream>",
+        );
+        let routes = HashMap::from([
+            ("/live.mpd", Canned::ok(mpd, "application/dash+xml")),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), false);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        let crc = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Finding(f) if f.rule == "SCTE35_CRC"))
+            .count();
+        assert_eq!(crc, 1, "one warning across several MPD refreshes");
+    }
 }

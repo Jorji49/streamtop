@@ -63,7 +63,7 @@ struct DohJsonResponse {
     answer: Vec<DohJsonAnswer>,
 }
 
-/// Resolve `host` via DoH JSON API and return lookup latency.
+/// Resolve `host` via `DoH` JSON API and return lookup latency.
 pub async fn resolve_doh(client: &Client, host: &str, provider: &DohProvider) -> Result<DohResult> {
     let host = host.trim().trim_end_matches('.');
     if host.is_empty() {
@@ -81,7 +81,7 @@ pub async fn resolve_doh(client: &Client, host: &str, provider: &DohProvider) ->
         return Err(eyre!("DoH HTTP {} for {host}", response.status()));
     }
     let body: DohJsonResponse = response.json().await.wrap_err("DoH JSON parse failed")?;
-    let doh_ms = started.elapsed().as_millis() as u64;
+    let doh_ms = crate::engine::num::millis(started.elapsed());
     let mut addresses = Vec::new();
     for ans in body.answer {
         if !ans.data.is_empty() && ans.data.chars().next().is_some_and(|c| c.is_ascii_digit()) {

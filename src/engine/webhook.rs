@@ -61,7 +61,7 @@ impl AlertKind {
         Ok(set)
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Stall => "stall",
             Self::ShiBelow70 => "shi_below_70",
@@ -354,12 +354,13 @@ fn severity_color(sev: &str) -> &'static str {
 
 fn discord_color(sev: &str) -> u32 {
     match sev {
-        "critical" => 0xE01E5A,
-        "warning" => 0xECB22E,
-        _ => 0x2EB67D,
+        "critical" => 0xE0_1E_5A,
+        "warning" => 0xEC_B2_2E,
+        _ => 0x2E_B6_7D,
     }
 }
 
+#[allow(clippy::too_many_lines)] // one match arm per alert kind
 fn event_to_alert(
     cfg: &WebhookConfig,
     event: &StreamEvent,

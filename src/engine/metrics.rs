@@ -1,4 +1,7 @@
-//! Prometheus `/metrics` exporter (OpenMetrics text).
+//! Prometheus `/metrics` exporter (`OpenMetrics` text).
+
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -162,6 +165,7 @@ impl Default for MetricsSnapshot {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one match arm per StreamEvent variant
 pub fn update_metrics(snap: &mut MetricsSnapshot, event: &StreamEvent) {
     match event {
         StreamEvent::Health(h) => snap.health_score = h.score,
@@ -380,6 +384,7 @@ pub fn render_openmetrics(snap: &MetricsSnapshot) -> String {
     render_openmetrics_for_stream(snap, None)
 }
 
+#[allow(clippy::too_many_lines)] // one block per exported metric family
 pub fn render_openmetrics_for_stream(snap: &MetricsSnapshot, stream_id: Option<&str>) -> String {
     let url = label_escape(&redact_url(&snap.url));
     let cdn = label_escape(&snap.cdn_provider);
@@ -708,7 +713,7 @@ pub async fn run_prometheus(
 }
 
 /// Default bind for metrics: loopback only.
-pub fn default_metrics_bind() -> IpAddr {
+pub const fn default_metrics_bind() -> IpAddr {
     IpAddr::V4(Ipv4Addr::LOCALHOST)
 }
 

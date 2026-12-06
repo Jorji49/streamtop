@@ -10,7 +10,7 @@ pub fn timing_from_reqwest_version(
     started: Instant,
     ttfb_ms: u64,
 ) -> NetworkTiming {
-    let download_ms = started.elapsed().as_millis() as u64;
+    let download_ms = crate::engine::num::millis(started.elapsed());
     let http_version = HttpVersion::from_reqwest(version);
     NetworkTiming {
         ttfb_ms,

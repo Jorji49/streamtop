@@ -1,5 +1,9 @@
 //! Multi-CDN skew matrix TUI (`--multi-cdn URL1,URL2,...`).
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Offset milliseconds are converted to i64 for signed display.
+#![allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -171,11 +175,11 @@ impl MultiCdnApp {
         self.report = compute_skew_from_snapshots(&snapshots);
     }
 
-    pub fn skew_exceeds_threshold(&self) -> bool {
+    pub const fn skew_exceeds_threshold(&self) -> bool {
         self.report.max_skew_ms > self.max_skew_ms
     }
 
-    pub fn reason_code(&self) -> Option<&'static str> {
+    pub const fn reason_code(&self) -> Option<&'static str> {
         if self.skew_exceeds_threshold() {
             Some(DiagnosticReasonCode::ErrCdnSyncSkew.as_str())
         } else {

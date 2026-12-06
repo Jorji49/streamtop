@@ -1,5 +1,12 @@
 //! Channel picker and in-session switcher.
 
+// List indexes are small; the signed step is clamped to the list bounds before converting back to usize.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -169,6 +176,7 @@ impl ChannelPicker {
         self.channels.get(self.selected)
     }
 
+    #[allow(clippy::too_many_lines)] // draws the whole picker in one pass
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, overlay: bool) {
         let block_area = if overlay {
             let popup = centered(area, 80, 80);

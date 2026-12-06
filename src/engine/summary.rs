@@ -79,6 +79,7 @@ pub struct SummaryJson {
     pub last_error: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)] // each argument is one section of the summary JSON
 pub fn build_summary_json(
     url: &str,
     ok: bool,
@@ -139,6 +140,7 @@ pub fn build_summary_json(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one headless run and its report
 pub async fn run_summary(
     url: String,
     session: SessionOpts,

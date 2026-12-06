@@ -34,7 +34,7 @@ pub fn render_report(report: &AuditReport, format: CheckFormat) -> Result<Option
 }
 
 /// True when the run should exit non-zero: any dead entry, or any stall when `strict`.
-pub fn should_fail(report: &AuditReport, strict: bool) -> bool {
+pub const fn should_fail(report: &AuditReport, strict: bool) -> bool {
     report.errors > 0 || (strict && report.stalls > 0)
 }
 

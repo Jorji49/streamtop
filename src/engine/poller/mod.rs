@@ -29,6 +29,8 @@ mod events;
 mod hls_poll;
 mod http;
 mod segment_fetch;
+#[cfg(test)]
+mod test_support;
 
 pub use hls_poll::collect_variants;
 pub use http::{
@@ -40,6 +42,24 @@ pub use http::{
 pub struct DiagnosticOpts {
     pub tr101290: bool,
     pub probe_sei: bool,
+}
+
+/// Why the first manifest could not start a poll loop.
+enum StartupError {
+    /// The fetch failed; it may work on a later attempt.
+    Retry(color_eyre::eyre::Report),
+    /// The manifest is not a single stream (for example a channel list).
+    Fatal(color_eyre::eyre::Report),
+}
+
+/// Wait before retrying the first manifest fetch: the poll interval (or 1 s)
+/// doubled after each failure, at most 30 s.
+fn startup_backoff(interval: Option<Duration>, failures: u32) -> Duration {
+    let base = interval
+        .unwrap_or(Duration::from_secs(1))
+        .max(Duration::from_millis(100));
+    let factor = 1u32 << failures.saturating_sub(1).min(8);
+    base.saturating_mul(factor).min(Duration::from_secs(30))
 }
 
 pub struct ManifestPoller {
@@ -69,6 +89,8 @@ pub struct ManifestPoller {
     pub(super) doh_cache: Arc<Mutex<Option<u64>>>,
     pub(super) doh_failed: Arc<Mutex<bool>>,
     pub(super) evidence: Option<Arc<crate::engine::evidence::EvidenceRecorder>>,
+    /// SCTE-35 CRC problems already reported, so each marker warns once.
+    pub(super) scte35_crc_seen: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl ManifestPoller {
@@ -88,36 +110,65 @@ impl ManifestPoller {
             self.send_event(StreamEvent::ProbeMode(true));
         }
 
-        match self.detect_protocol().await {
-            Ok(proto) => {
-                self.emit_log(
-                    LogLevel::Info,
-                    DiagCategory::Info,
-                    format!("Protocol: {}", proto.as_str()),
-                );
-                match proto {
-                    StreamProtocol::Dash => self.run_dash_loop().await,
-                    StreamProtocol::Hls => self.run_hls_loop().await,
+        let mut failures: u32 = 0;
+        loop {
+            match self.detect_protocol().await {
+                Ok(proto) => {
+                    self.emit_log(
+                        LogLevel::Info,
+                        DiagCategory::Info,
+                        format!("Protocol: {}", proto.as_str()),
+                    );
+                    match proto {
+                        StreamProtocol::Dash => self.run_dash_loop().await,
+                        StreamProtocol::Hls => self.run_hls_loop().await,
+                    }
+                    return;
                 }
-            }
-            Err(err) => {
-                let msg = format!("{err:#}");
-                self.send_event(StreamEvent::Error(msg.clone()));
-                self.emit_log(LogLevel::Error, DiagCategory::Info, msg.clone());
-                self.send_event(StreamEvent::Status(StreamStatus::error(msg)));
+                Err(StartupError::Fatal(err)) => {
+                    let msg = format!("{err:#}");
+                    self.send_event(StreamEvent::Error(msg.clone()));
+                    self.emit_log(LogLevel::Error, DiagCategory::Info, msg.clone());
+                    self.send_event(StreamEvent::Status(StreamStatus::error(msg)));
+                    return;
+                }
+                Err(StartupError::Retry(err)) => {
+                    // The first manifest fetch failed (5xx, redirect loop,
+                    // timeout...). Keep trying with backoff, like a failed
+                    // refresh in the poll loop, instead of giving up.
+                    failures = failures.saturating_add(1);
+                    let wait = startup_backoff(self.interval, failures);
+                    let msg = format!("{err:#}");
+                    self.send_event(StreamEvent::Error(msg.clone()));
+                    self.emit_log(
+                        LogLevel::Error,
+                        DiagCategory::Info,
+                        format!("{msg} (retry in {:.1}s)", wait.as_secs_f64()),
+                    );
+                    let status = if failures >= 3 {
+                        StreamStatus::error(msg)
+                    } else {
+                        StreamStatus::degraded(msg)
+                    };
+                    self.send_event(StreamEvent::Status(status));
+                    tokio::time::sleep(wait).await;
+                }
             }
         }
     }
 
-    async fn detect_protocol(&self) -> Result<StreamProtocol> {
-        let (body, content_type) = self.fetch_manifest(self.source_url.as_str()).await?;
+    async fn detect_protocol(&self) -> Result<StreamProtocol, StartupError> {
+        let (body, content_type, _) = self
+            .fetch_manifest(self.source_url.as_str())
+            .await
+            .map_err(StartupError::Retry)?;
         let text = String::from_utf8_lossy(&body);
 
         if is_iptv_channel_list(&text) {
-            return Err(eyre!(
+            return Err(StartupError::Fatal(eyre!(
                 "IPTV channel list detected (#EXTINF without TARGETDURATION/MEDIA-SEQUENCE). \
                  Open the URL in Channel Picker mode (or use --audit), not as a single stream."
-            ));
+            )));
         }
 
         if looks_like_dash(self.source_url.as_str(), &body, content_type.as_deref())
@@ -144,6 +195,7 @@ impl ManifestPoller {
         }
         Ok(StreamProtocol::Hls)
     }
+    #[allow(clippy::too_many_lines)] // one license or key probe with each of its failure paths
     pub(super) async fn probe_drm_license(
         &self,
         drm: &mut crate::models::DrmInfo,
@@ -208,7 +260,7 @@ impl ManifestPoller {
             .await
             {
                 Ok(status) => {
-                    drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                    drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                     drm.license_http_status = Some(status);
                     self.emit_log(
                         LogLevel::Info,
@@ -222,7 +274,7 @@ impl ManifestPoller {
                     );
                 }
                 Err(err) => {
-                    drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                    drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                     drm.license_error = Some(crate::engine::redact::redact_text(&err.to_string()));
                     self.emit_log(
                         LogLevel::Warn,
@@ -249,7 +301,8 @@ impl ManifestPoller {
         .await
         {
             Ok((status, ttfb_ms)) => {
-                drm.license_ttfb_ms = Some(ttfb_ms.max(started.elapsed().as_millis() as u64));
+                drm.license_ttfb_ms =
+                    Some(ttfb_ms.max(crate::engine::num::millis(started.elapsed())));
                 drm.license_http_status = Some(status);
                 self.emit_log(
                     LogLevel::Info,
@@ -263,7 +316,7 @@ impl ManifestPoller {
                 );
             }
             Err(err) => {
-                drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                 drm.license_error = Some(crate::engine::redact::redact_text(&err.to_string()));
                 self.emit_log(
                     LogLevel::Warn,
@@ -350,5 +403,19 @@ seg.ts
         runner.abort();
         handle.abort();
         assert!(saw_segment, "expected Segment event from local mock HLS");
+    }
+
+    #[test]
+    fn startup_backoff_doubles_up_to_thirty_seconds() {
+        let base = Some(Duration::from_millis(500));
+        assert_eq!(startup_backoff(base, 1), Duration::from_millis(500));
+        assert_eq!(startup_backoff(base, 2), Duration::from_secs(1));
+        assert_eq!(startup_backoff(base, 4), Duration::from_secs(4));
+        assert_eq!(startup_backoff(base, 40), Duration::from_secs(30));
+        assert_eq!(startup_backoff(None, 1), Duration::from_secs(1));
+        assert_eq!(
+            startup_backoff(Some(Duration::from_millis(1)), 1),
+            Duration::from_millis(100)
+        );
     }
 }

@@ -1,5 +1,14 @@
 //! Playlist / CDN / ABR / ad-tag / LL-HLS checks.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// The health score is clamped to 0..=100 before the cast to u8.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::time::Instant;
 
 use crate::models::{
@@ -22,6 +31,7 @@ pub struct SpecLinter {
 }
 
 #[derive(Debug, Default, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent health flags
 struct HealthFlags {
     rfc_violation: bool,
     origin_stall: bool,
@@ -82,7 +92,7 @@ impl SpecLinter {
     ) -> Option<u64> {
         let refresh_ms = self
             .last_refresh_at
-            .map(|t| now.duration_since(t).as_millis() as u64);
+            .map(|t| crate::engine::num::millis(now.duration_since(t)));
 
         if let Some(prev) = self.last_refresh_at {
             if target_duration > 0 {
@@ -234,7 +244,7 @@ impl SpecLinter {
             return;
         }
         if let (Some(target), Some(last)) = (ll.part_target_secs, ll.last_part_duration_secs) {
-            let slack = TARGET_DURATION_SLACK_SECS as f64;
+            let slack = f64::from(TARGET_DURATION_SLACK_SECS);
             if last > target + slack {
                 self.push(
                     DiagCategory::LlHls,
@@ -449,7 +459,7 @@ pub fn analyze_abr_ladder(variants: &[AbrVariant]) -> AbrHealth {
 /// Flag master-playlist variant misalignment (audio missing, bandwidth vs resolution).
 ///
 /// `separate_audio`: the manifest declares audio outside the video variants
-/// (HLS `EXT-X-MEDIA TYPE=AUDIO`, DASH audio AdaptationSet).
+/// (HLS `EXT-X-MEDIA TYPE=AUDIO`, DASH audio `AdaptationSet`).
 pub fn lint_variant_alignment(
     variants: &[AbrVariant],
     separate_audio: bool,
@@ -537,6 +547,7 @@ pub fn extract_ad_signals_near_live_edge(
     extract_ad_signals_from_lines(lines[start_line..].iter().copied(), now)
 }
 
+#[allow(clippy::too_many_lines)] // one branch per ad tag dialect
 fn extract_ad_signals_from_lines<'a, I>(
     lines: I,
     now: chrono::DateTime<chrono::Utc>,
@@ -593,9 +604,10 @@ where
         } else if trimmed.starts_with("#EXT-OATCLS-SCTE35") || trimmed.starts_with("#EXT-X-SCTE35")
         {
             let mut info = ad_info("SCTE35", None, None, None, None, true);
-            if let Some(section) = crate::engine::scte35::parse_scte35_tag(trimmed) {
+            if let Some((section, crc)) = crate::engine::scte35::parse_scte35_tag_checked(trimmed) {
                 info.scte35_binary = Some(section.summary_line());
                 info.summary = section.summary_line();
+                info.scte35_crc_error = crc.problem();
                 if let Some(seg) = section.descriptors.first() {
                     info.planned_duration_secs = seg.segmentation_duration_secs;
                     info.id = Some(seg.segmentation_event_id.to_string());
@@ -642,9 +654,12 @@ where
                     remaining,
                     remaining.is_none_or(|r| r > 0.0),
                 );
-                if let Some(section) = crate::engine::scte35::parse_scte35_tag(trimmed) {
+                if let Some((section, crc)) =
+                    crate::engine::scte35::parse_scte35_tag_checked(trimmed)
+                {
                     info.scte35_binary = Some(section.summary_line());
                     info.summary = format!("{} | {}", info.summary, section.summary_line());
+                    info.scte35_crc_error = crc.problem();
                 }
                 out.push(info);
             }
@@ -703,6 +718,7 @@ fn ad_info(
         summary: parts.join(" | "),
         active,
         scte35_binary: None,
+        scte35_crc_error: None,
     }
 }
 
@@ -834,7 +850,7 @@ pub fn inspect_container(bytes: &[u8]) -> ContainerKind {
     ContainerKind::Unknown
 }
 
-/// Parse `#EXT-X-KEY` for DRM / encryption badges (AES-128, Sample-AES, Widevine, FairPlay).
+/// Parse `#EXT-X-KEY` for DRM / encryption badges (AES-128, Sample-AES, Widevine, `FairPlay`).
 pub fn scan_drm_keys(raw: &str) -> crate::models::DrmInfo {
     use crate::models::DrmInfo;
     let mut info = DrmInfo::default();
@@ -1154,5 +1170,53 @@ mod alignment_tests {
         assert!(flagged.iter().any(|f| f.rule == "ABR_AUDIO_MISSING"));
         let ok = lint_variant_alignment(&video_only(), true);
         assert!(!ok.iter().any(|f| f.rule == "ABR_AUDIO_MISSING"));
+    }
+}
+
+#[cfg(test)]
+mod scte35_crc_tests {
+    use super::extract_ad_signals_near_live_edge;
+
+    const GOOD: &str = "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo=";
+    const BAD: &str = "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=";
+
+    fn ads(tag: &str) -> Vec<crate::models::AdBreakInfo> {
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n{tag}\n#EXTINF:2.0,\nseg1.ts\n"
+        );
+        extract_ad_signals_near_live_edge(&playlist, 3, chrono::Utc::now())
+    }
+
+    #[test]
+    fn oatcls_tag_crc() {
+        let good = ads(&format!("#EXT-OATCLS-SCTE35:{GOOD}"));
+        assert!(good[0].scte35_binary.is_some());
+        assert!(good[0].scte35_crc_error.is_none());
+        let bad = ads(&format!("#EXT-OATCLS-SCTE35:{BAD}"));
+        assert!(bad[0].scte35_binary.is_some());
+        assert!(bad[0].scte35_crc_error.is_some());
+    }
+
+    #[test]
+    fn daterange_scte35_out_crc() {
+        use base64::Engine as _;
+        let hex = |b64: &str| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap();
+            bytes.iter().fold(String::from("0x"), |mut out, b| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02X}");
+                out
+            })
+        };
+        let tag = |b64: &str| {
+            format!(
+                "#EXT-X-DATERANGE:ID=\"a1\",START-DATE=\"2026-01-01T00:00:00Z\",PLANNED-DURATION=30,SCTE35-OUT={}",
+                hex(b64)
+            )
+        };
+        assert!(ads(&tag(GOOD))[0].scte35_crc_error.is_none());
+        assert!(ads(&tag(BAD))[0].scte35_crc_error.is_some());
     }
 }

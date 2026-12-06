@@ -1,4 +1,7 @@
-//! Staging ClearKey probe: KID match and cenc/cbcs sample validation.
+//! Staging `ClearKey` probe: KID match and cenc/cbcs sample validation.
+
+// PSSH/schm box sizes are read from or written into fixed-width fields after length checks.
+#![allow(clippy::cast_possible_truncation)]
 
 use std::fmt::Write as _;
 
@@ -48,6 +51,7 @@ fn hex16(s: &str) -> Result<[u8; 16]> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent probe outcomes
 pub struct ClearKeyProbeResult {
     pub kid_matched: bool,
     pub clearkey_system_found: bool,
@@ -57,7 +61,7 @@ pub struct ClearKeyProbeResult {
     pub message: String,
 }
 
-/// JSON body for ClearKey license POST (`type=temporary`).
+/// JSON body for `ClearKey` license POST (`type=temporary`).
 pub fn clearkey_license_body(spec: &ClearKeySpec) -> Value {
     json!({
         "kids": [base64::Engine::encode(
@@ -68,7 +72,7 @@ pub fn clearkey_license_body(spec: &ClearKeySpec) -> Value {
     })
 }
 
-/// Validate ClearKey against wire PSSH and cenc subsample decrypt in probe window.
+/// Validate `ClearKey` against wire PSSH and cenc subsample decrypt in probe window.
 pub fn probe_clearkey(bytes: &[u8], spec: &ClearKeySpec) -> ClearKeyProbeResult {
     let pssh = scan_pssh_boxes(bytes);
     let kid_hex = hex_encode(&spec.kid);
@@ -197,7 +201,7 @@ fn senc_first_iv_and_clear(bytes: &[u8]) -> Option<([u8; 16], u32)> {
         if subs == 0 || off + 2 > senc.len() {
             0
         } else {
-            u16::from_be_bytes(senc[off..off + 2].try_into().ok()?) as u32
+            u32::from(u16::from_be_bytes(senc[off..off + 2].try_into().ok()?))
         }
     } else {
         0
@@ -247,7 +251,7 @@ fn try_cenc_decrypt(bytes: &[u8], key: &[u8; 16]) -> bool {
             return false;
         }
         let clear = match senc[off..off + 2].try_into().ok() {
-            Some(b) => u16::from_be_bytes(b) as u32,
+            Some(b) => u32::from(u16::from_be_bytes(b)),
             None => return false,
         };
         let enc = match senc[off + 2..off + 6].try_into().ok() {
@@ -339,7 +343,7 @@ fn read_box_size(data: &[u8], off: usize) -> Option<usize> {
     }
 }
 
-fn is_container_box(tag: &[u8]) -> bool {
+const fn is_container_box(tag: &[u8]) -> bool {
     matches!(
         tag,
         b"moov" | b"moof" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"traf" | b"mfra" | b"edts"
