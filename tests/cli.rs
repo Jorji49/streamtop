@@ -143,3 +143,81 @@ fn completions_and_man_still_work() {
     assert_eq!(out.status.code(), Some(0));
     assert!(stdout(&out).contains(".TH streamtop-check 1"));
 }
+
+#[test]
+fn subcommand_version_prints_the_program_version() {
+    for args in [
+        &["check", "--version"][..],
+        &["c", "-V"][..],
+        &["--version"][..],
+    ] {
+        let out = streamtop(args);
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            stdout(&out).trim(),
+            format!("streamtop {}", env!("CARGO_PKG_VERSION")),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn short_check_alias_and_flags_after_the_subcommand() {
+    let dir = std::env::temp_dir();
+    let playlist = dead_playlist(&dir);
+    let path = playlist.to_str().expect("utf8");
+    let out = streamtop(&["c", path, "-t", "4", "-d"]);
+    let err = stderr(&out);
+    assert!(err.contains("4s timeout"), "{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    // The old spelling still works.
+    let out = streamtop(&["check", "--timeout", "4", "--fail-on-dead", path]);
+    assert_eq!(out.status.code(), Some(1));
+    let _ = std::fs::remove_file(playlist);
+}
+
+#[test]
+fn short_scte35_alias_reads_a_file() {
+    use base64::Engine as _;
+    let dir = std::env::temp_dir().join(format!("streamtop-scte35-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let bin = dir.join("cue.bin");
+    std::fs::write(
+        &bin,
+        base64::engine::general_purpose::STANDARD
+            .decode(GOOD_SCTE35)
+            .expect("b64"),
+    )
+    .expect("write");
+    let out = streamtop(&["s", bin.to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("Splice Insert"));
+
+    let text = dir.join("playlist.m3u8");
+    std::fs::write(
+        &text,
+        format!("#EXTM3U\n#EXT-OATCLS-SCTE35:{BAD_CRC_SCTE35}\n#EXTINF:2.0,\nseg.ts\n"),
+    )
+    .expect("write");
+    let out = streamtop(&["s", "-j", text.to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(1), "bad CRC still fails");
+    let out = streamtop(&["s", "-j", "-i", text.to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout(&out).contains("\"splice_event_id\""));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn global_option_before_scte35_is_accepted() {
+    let out = streamtop(&["--timeout", "5", "scte35", GOOD_SCTE35]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn help_lists_examples_and_short_forms() {
+    let out = streamtop(&["--help"]);
+    let text = stdout(&out);
+    assert!(text.contains("Examples:"), "{text}");
+    assert!(text.contains("-s, --summary"), "{text}");
+    assert!(text.contains("[alias: c]"), "{text}");
+}

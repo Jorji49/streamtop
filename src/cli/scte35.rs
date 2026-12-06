@@ -12,14 +12,15 @@ use streamtop::engine::scte35::{
 use super::Scte35Args;
 
 pub fn run_scte35(args: &Scte35Args) -> Result<ExitCode> {
-    let raw = if args.payload == "-" {
+    let bytes = if args.payload == "-" {
         let mut buf = String::new();
         io::Read::read_to_string(&mut io::stdin().lock(), &mut buf).wrap_err("read stdin")?;
-        buf
+        decode_text(&buf)?
+    } else if std::path::Path::new(&args.payload).is_file() {
+        read_payload_file(std::path::Path::new(&args.payload))?
     } else {
-        args.payload.clone()
+        decode_text(&args.payload)?
     };
-    let bytes = decode_cli_input(&raw).map_err(|e| eyre!("cannot decode payload: {e}"))?;
     let Some(section) = parse_scte35_bytes(&bytes) else {
         eprintln!(
             "not a valid splice_info_section ({} bytes, first byte 0x{:02x})",
@@ -53,4 +54,35 @@ pub fn run_scte35(args: &Scte35Args) -> Result<ExitCode> {
         eprintln!("error: {problem} (--ignore-crc decodes anyway and exits 0)");
         Ok(ExitCode::from(1))
     }
+}
+
+/// Largest file `streamtop scte35 FILE` reads; one section is at most 4 KiB.
+const MAX_PAYLOAD_FILE_BYTES: u64 = 1024 * 1024;
+
+fn decode_text(raw: &str) -> Result<Vec<u8>> {
+    decode_cli_input(raw).map_err(|e| eyre!("cannot decode payload: {e}"))
+}
+
+/// A file holds the binary section (first byte `table_id` 0xFC), or text:
+/// Base64, hex, or playlist lines, of which the first SCTE-35 tag is used.
+fn read_payload_file(path: &std::path::Path) -> Result<Vec<u8>> {
+    let len = std::fs::metadata(path)
+        .wrap_err_with(|| format!("read {}", path.display()))?
+        .len();
+    if len > MAX_PAYLOAD_FILE_BYTES {
+        return Err(eyre!(
+            "{} is larger than {MAX_PAYLOAD_FILE_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let data = std::fs::read(path).wrap_err_with(|| format!("read {}", path.display()))?;
+    if data.first() == Some(&0xFC) {
+        return Ok(data);
+    }
+    let text = String::from_utf8_lossy(&data);
+    let tag = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('#') && l.to_ascii_uppercase().contains("SCTE35"));
+    decode_text(tag.unwrap_or(&text))
 }
