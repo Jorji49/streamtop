@@ -21,6 +21,7 @@ const ALL_CODES: &[DiagnosticReasonCode] = &[
     DiagnosticReasonCode::ErrBudgetDriftExceeded,
     DiagnosticReasonCode::ErrDohResolutionFailed,
     DiagnosticReasonCode::ErrCdnSyncSkew,
+    DiagnosticReasonCode::ErrScte35CrcMismatch,
 ];
 
 #[test]

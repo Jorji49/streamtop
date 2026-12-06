@@ -211,6 +211,9 @@ impl ManifestPoller {
                 DiagCategory::Ad,
                 format!("[EMSG] {summary}"),
             );
+            if let Some(problem) = &ev.scte35_crc_error {
+                self.report_scte35_crc("emsg", &format!("id={}", ev.emsg.id), problem);
+            }
             self.send_event(StreamEvent::InbandAdEvent(ev.clone()));
             if let Ok(guard) = self.last_active_ad.lock() {
                 if let Some(ad) = guard.as_ref() {

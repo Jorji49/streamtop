@@ -72,7 +72,12 @@ impl ManifestPoller {
             }
         }
     }
-    pub(super) async fn fetch_manifest(&self, url: &str) -> Result<(Vec<u8>, Option<String>)> {
+    /// Fetch a manifest. Returns the body, the Content-Type, and the URL the
+    /// body came from after redirects (relative URIs resolve against it).
+    pub(super) async fn fetch_manifest(
+        &self,
+        url: &str,
+    ) -> Result<(Vec<u8>, Option<String>, Option<Url>)> {
         if let Some(path) = local_path_from_url(url) {
             let body = read_file_limited(&path, MAX_MANIFEST_BYTES).await?;
             self.note_exchange(
@@ -85,7 +90,7 @@ impl ManifestPoller {
                 &[],
                 &body,
             );
-            return Ok((body, None));
+            return Ok((body, None, Url::parse(url).ok()));
         }
         let started = Instant::now();
         let response = with_probe_read_timeout(async {
@@ -97,6 +102,7 @@ impl ManifestPoller {
         })
         .await?;
         let ttfb_ms = crate::engine::num::millis(started.elapsed());
+        let final_url = response.url().clone();
         let status = response.status();
         let headers = self.capture_headers(response.headers());
         let code = status.as_u16();
@@ -132,20 +138,23 @@ impl ManifestPoller {
             &headers,
             &body,
         );
-        Ok((body, content_type))
+        Ok((body, content_type, Some(final_url)))
     }
 
     pub(super) async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>> {
         Ok(self.fetch_manifest(url).await?.0)
     }
 
-    pub(super) async fn fetch_bytes_with_depth(&self, url: &str, depth: u32) -> Result<Vec<u8>> {
+    /// Fetch a playlist and return it with the URL to resolve its relative
+    /// URIs against: the final URL after redirects, else `url` itself.
+    pub(super) async fn fetch_playlist(&self, url: &Url, depth: u32) -> Result<(Vec<u8>, Url)> {
         if depth > MAX_PLAYLIST_DEPTH {
             return Err(eyre!(
                 "playlist nesting exceeds MAX_PLAYLIST_DEPTH ({MAX_PLAYLIST_DEPTH})"
             ));
         }
-        self.fetch_bytes(url).await
+        let (body, _, final_url) = self.fetch_manifest(url.as_str()).await?;
+        Ok((body, final_url.unwrap_or_else(|| url.clone())))
     }
 }
 

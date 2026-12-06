@@ -1,6 +1,8 @@
 # SCTE-35 decoding
 
-While monitoring, streamtop decodes SCTE-35 cues from HLS tags (`#EXT-OATCLS-SCTE35`, `#EXT-X-SCTE35`, `#EXT-X-DATERANGE` with `SCTE35-OUT`, `SCTE35-IN`, `SCTE35-CMD`, and `#EXT-X-CUE-OUT` / `CUE-IN`) and from DASH `emsg` boxes. They appear in the event log and in the summary JSON.
+While monitoring, streamtop decodes SCTE-35 cues from HLS tags (`#EXT-OATCLS-SCTE35`, `#EXT-X-SCTE35`, `#EXT-X-DATERANGE` with `SCTE35-OUT`, `SCTE35-IN`, `SCTE35-CMD`, and `#EXT-X-CUE-OUT` / `CUE-IN`) from DASH `emsg` boxes, and from binary payloads in MPD `<EventStream>` events (a `<Binary>` element, or the event body for a `...:bin` scheme). They appear in the event log and in the summary JSON.
+
+Each binary `splice_info_section` seen while monitoring has its `CRC_32` checked. A wrong or missing CRC does not stop monitoring: the cue is still shown, and streamtop adds one `SCTE35_CRC` warning per cue to the event log and the findings (reason code `ERR_SCTE35_CRC_MISMATCH`).
 
 ## streamtop scte35
 
@@ -36,4 +38,4 @@ streamtop scte35 --json "/DA0AAAAAAAA///wBQb+cr0AUAAeAhxDVUVJSAAAjn/PAAGlmbAICAA
 
 The text output covers `splice_insert`, `time_signal`, `splice_schedule`, `splice_null`, and `bandwidth_reservation`, and each segmentation descriptor (event id, type, duration, UPID, segment numbers, delivery flags). `--json` prints the same fields as the summary JSON. The command checks the section's `CRC_32` (CRC-32/MPEG-2) and exits 1 when the bytes are not a valid `splice_info_section`, when the CRC does not match, or when the input stops before the end that `section_length` declares. On a CRC problem the decode is still printed and the reason goes to stderr; `--ignore-crc` keeps the warning but exits 0.
 
-It does not verify the CRC, decrypt encrypted sections, or encode new cues. For encoding and injection, see [threefive](https://github.com/superkabuki/threefive) or TSDuck.
+It does not decrypt encrypted sections or encode new cues. For encoding and injection, see [threefive](https://github.com/superkabuki/threefive) or TSDuck.

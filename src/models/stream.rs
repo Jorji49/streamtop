@@ -259,6 +259,10 @@ pub struct InbandAdEvent {
     pub emsg: InbandEmsgInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scte35_summary: Option<String>,
+    /// Set when `message_data` is a `splice_info_section` with a wrong or
+    /// missing `CRC_32`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scte35_crc_error: Option<String>,
 }
 
 /// fMP4 / MPEG-TS timing signals extracted from the probe buffer.
@@ -1210,6 +1214,9 @@ pub struct AdBreakInfo {
     /// Decoded binary SCTE-35 summary line when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scte35_binary: Option<String>,
+    /// Set when the binary SCTE-35 section has a wrong or missing `CRC_32`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scte35_crc_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]

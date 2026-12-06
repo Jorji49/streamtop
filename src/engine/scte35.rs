@@ -248,6 +248,10 @@ pub fn decode_scte35_payload(raw: &str) -> Option<Vec<u8>> {
     if s.is_empty() {
         return None;
     }
+    // A `0x` hexadecimal-sequence can also be valid Base64; read it as hex.
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        return decode_hex_payload(hex);
+    }
     if let Ok(bytes) = B64.decode(s) {
         if !bytes.is_empty() && (bytes[0] == 0xfc || bytes[0] == 0x00) {
             return Some(bytes);
@@ -256,6 +260,10 @@ pub fn decode_scte35_payload(raw: &str) -> Option<Vec<u8>> {
             return Some(bytes);
         }
     }
+    decode_hex_payload(s)
+}
+
+fn decode_hex_payload(s: &str) -> Option<Vec<u8>> {
     let hex: String = s.chars().filter(char::is_ascii_hexdigit).collect();
     if hex.len() >= 28 && hex.len().is_multiple_of(2) {
         let mut out = Vec::with_capacity(hex.len() / 2);
@@ -485,6 +493,30 @@ pub enum Scte35Crc {
         declared_len: usize,
         actual_len: usize,
     },
+}
+
+impl Scte35Crc {
+    /// One-line description of a CRC problem, or `None` when the CRC is valid.
+    pub fn problem(self) -> Option<String> {
+        match self {
+            Self::Valid => None,
+            Self::Mismatch { stored, computed } => Some(format!(
+                "SCTE-35 CRC_32 mismatch (stored 0x{stored:08X}, computed 0x{computed:08X})"
+            )),
+            Self::Truncated {
+                declared_len,
+                actual_len,
+            } => Some(format!(
+                "SCTE-35 section cut off ({actual_len} of {declared_len} bytes), CRC_32 missing"
+            )),
+        }
+    }
+}
+
+/// Decode a `splice_info_section` and check its `CRC_32`.
+pub fn parse_scte35_checked(data: &[u8]) -> Option<(SpliceInfoSection, Scte35Crc)> {
+    let section = parse_scte35_bytes(data)?;
+    Some((section, check_scte35_crc(data)))
 }
 
 /// Check the `CRC_32` of a `splice_info_section`. Bytes after
@@ -870,9 +902,14 @@ fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> 
 
 /// Parse a tag line into a decoded section when a binary payload is present.
 pub fn parse_scte35_tag(line: &str) -> Option<SpliceInfoSection> {
+    parse_scte35_tag_checked(line).map(|(section, _)| section)
+}
+
+/// Like [`parse_scte35_tag`], and also check the section's `CRC_32`.
+pub fn parse_scte35_tag_checked(line: &str) -> Option<(SpliceInfoSection, Scte35Crc)> {
     let payload = extract_payload_from_tag(line)?;
     let bytes = decode_scte35_payload(&payload)?;
-    parse_scte35_bytes(&bytes)
+    parse_scte35_checked(&bytes)
 }
 
 #[cfg(test)]

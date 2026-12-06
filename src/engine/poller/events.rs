@@ -83,6 +83,28 @@ impl ManifestPoller {
             );
         }
     }
+    /// Warn once per marker when a binary SCTE-35 section fails its CRC
+    /// check. The marker is still shown; only the warning is added.
+    pub(super) fn report_scte35_crc(&self, source: &str, marker: &str, problem: &str) {
+        let key = format!("{source}|{marker}|{problem}");
+        let first = self
+            .scte35_crc_seen
+            .lock()
+            .is_ok_and(|mut seen| seen.insert(key));
+        if !first {
+            return;
+        }
+        let message = format!("{source} {marker}: {problem}");
+        self.emit_log(LogLevel::Warn, DiagCategory::Ad, message.clone());
+        self.send_event(StreamEvent::Finding(DiagnosticFinding::with_reason_code(
+            DiagCategory::Ad,
+            DiagSeverity::Warn,
+            "SCTE35_CRC",
+            message,
+            DiagnosticReasonCode::ErrScte35CrcMismatch,
+        )));
+    }
+
     pub(super) fn emit_transport_failure(&self, err: &reqwest::Error) {
         if err.is_redirect() {
             let reason = if err.to_string().contains("cycle") {

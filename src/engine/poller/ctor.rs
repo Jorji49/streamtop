@@ -65,6 +65,7 @@ impl ManifestPoller {
             doh_cache: Arc::new(Mutex::new(None)),
             doh_failed: Arc::new(Mutex::new(false)),
             evidence: None,
+            scte35_crc_seen: Arc::default(),
         })
     }
 

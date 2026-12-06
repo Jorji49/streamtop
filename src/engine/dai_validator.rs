@@ -3,7 +3,7 @@
 // Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
 #![allow(clippy::cast_possible_truncation)]
 
-use crate::engine::scte35::parse_scte35_bytes;
+use crate::engine::scte35::parse_scte35_checked;
 use crate::models::{AdBreakInfo, AdMarkerMismatch, InbandAdEvent, WireProbeInfo};
 
 const PTS_TOLERANCE_MS: f64 = 500.0;
@@ -85,18 +85,19 @@ pub fn inband_events_from_wire(wire: &WireProbeInfo) -> Vec<InbandAdEvent> {
     wire.inband_emsg
         .iter()
         .filter(|e| e.is_scte_related())
-        .map(|emsg| InbandAdEvent {
-            scte35_summary: decode_emsg_scte_summary_bytes(emsg.message_data.as_slice()),
-            emsg: emsg.clone(),
+        .map(|emsg| {
+            let decoded = if emsg.message_data.is_empty() {
+                None
+            } else {
+                parse_scte35_checked(&emsg.message_data)
+            };
+            InbandAdEvent {
+                scte35_summary: decoded.as_ref().map(|(s, _)| s.summary_line()),
+                scte35_crc_error: decoded.and_then(|(_, crc)| crc.problem()),
+                emsg: emsg.clone(),
+            }
         })
         .collect()
-}
-
-fn decode_emsg_scte_summary_bytes(data: &[u8]) -> Option<String> {
-    if data.is_empty() {
-        return None;
-    }
-    parse_scte35_bytes(data).map(|s| s.summary_line())
 }
 
 /// Correlate manifest ad state with inband `emsg` when both are present.
@@ -153,6 +154,7 @@ mod tests {
             summary: "test".into(),
             active: true,
             scte35_binary: None,
+            scte35_crc_error: None,
         };
         let wire = WireProbeInfo::default();
         let m = validate_ad_alignment(&ad, &wire, None);
@@ -171,6 +173,7 @@ mod tests {
             summary: "test".into(),
             active: true,
             scte35_binary: Some("splice_out".into()),
+            scte35_crc_error: None,
         };
         let wire = WireProbeInfo::default();
         assert!(validate_ad_alignment(&ad, &wire, Some("splice_out")).is_none());
@@ -187,6 +190,7 @@ mod tests {
             summary: "test".into(),
             active: false,
             scte35_binary: Some("ok".into()),
+            scte35_crc_error: None,
         };
         let wire = WireProbeInfo {
             timing: WireTimingInfo {
@@ -198,5 +202,37 @@ mod tests {
         let m = validate_ad_alignment(&ad, &wire, Some("ok"));
         assert!(m.is_some());
         assert_eq!(m.unwrap().rule, "DAI_PTS_DRIFT");
+    }
+
+    #[test]
+    fn inband_emsg_scte35_crc_is_checked() {
+        use base64::Engine as _;
+        let decode = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        let emsg = |data: Vec<u8>| crate::models::InbandEmsgInfo {
+            version: 0,
+            scheme_id_uri: "urn:scte:scte35:2013:bin".into(),
+            value: None,
+            timescale: 90_000,
+            presentation_time_delta: 0,
+            event_duration: 0,
+            id: 9,
+            message_data: data,
+        };
+        let wire = WireProbeInfo {
+            inband_emsg: vec![
+                emsg(decode(
+                    "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo=",
+                )),
+                emsg(decode(
+                    "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=",
+                )),
+            ],
+            ..WireProbeInfo::default()
+        };
+        let events = inband_events_from_wire(&wire);
+        assert!(events[0].scte35_summary.is_some());
+        assert!(events[0].scte35_crc_error.is_none());
+        assert!(events[1].scte35_summary.is_some());
+        assert!(events[1].scte35_crc_error.is_some());
     }
 }

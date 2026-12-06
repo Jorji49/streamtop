@@ -144,9 +144,12 @@ impl ManifestPoller {
         last_period_id: &mut Option<String>,
         last_edge_key: &mut Option<u64>,
     ) -> Result<(u64, Option<f64>, bool)> {
-        let (body, _) = self.fetch_manifest(self.source_url.as_str()).await?;
+        let (body, _, final_url) = self.fetch_manifest(self.source_url.as_str()).await?;
+        // Segment and BaseURL references resolve against the URL the MPD
+        // came from after redirects.
+        let mpd_url = final_url.unwrap_or_else(|| self.source_url.clone());
         let xml = String::from_utf8_lossy(&body);
-        let summary = parse_dash_mpd(&xml, &self.source_url)?;
+        let summary = parse_dash_mpd(&xml, &mpd_url)?;
 
         for issue in crate::engine::dash::audit_multi_period_mpd(&xml, &summary) {
             self.emit_log(LogLevel::Warn, DiagCategory::Rfc, issue);
@@ -268,6 +271,9 @@ impl ManifestPoller {
                     *slot = Some(ad.clone());
                 }
             }
+            if let Some(problem) = &ad.scte35_crc_error {
+                self.report_scte35_crc("DASH EventStream", &ad.summary, problem);
+            }
             self.emit_log(LogLevel::Warn, DiagCategory::Ad, ad.summary.clone());
             self.send_event(StreamEvent::AdBreak(ad));
         }
@@ -300,8 +306,7 @@ impl ManifestPoller {
                 ),
             );
             if self.probe_drm {
-                self.probe_drm_license(&mut dash_drm, &self.source_url)
-                    .await;
+                self.probe_drm_license(&mut dash_drm, &mpd_url).await;
             }
         }
 
@@ -595,5 +600,61 @@ mod tests {
             polls >= 2,
             "poller stopped after a parse error ({polls} polls)"
         );
+    }
+
+    #[tokio::test]
+    async fn segments_resolve_against_the_redirected_mpd() {
+        let routes = HashMap::from([
+            (
+                "/edge/live.mpd",
+                Canned {
+                    status: 302,
+                    body: Vec::new(),
+                    content_type: "text/plain",
+                    headers: vec![("location", "/origin/dash/live.mpd")],
+                },
+            ),
+            (
+                "/origin/dash/live.mpd",
+                Canned::ok(LIVE_MPD, "application/dash+xml"),
+            ),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/edge/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Segment(_))));
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert!(
+            paths.iter().any(|p| p.starts_with("/origin/dash/v_")),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.starts_with("/edge/v_")),
+            "{paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_scte35_crc_in_an_mpd_event_warns() {
+        // Same section as the `streamtop scte35` example, last CRC byte changed.
+        let mpd = LIVE_MPD.replace(
+            "<Period id=\"p0\" start=\"PT0S\">",
+            "<Period id=\"p0\" start=\"PT0S\">\n    <EventStream schemeIdUri=\"urn:scte:scte35:2014:xml+bin\" timescale=\"90000\">\n      <Event presentationTime=\"0\" duration=\"2700000\" id=\"7\"><Signal xmlns=\"http://www.scte.org/schemas/35/2016\"><Binary>/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowA=</Binary></Signal></Event>\n    </EventStream>",
+        );
+        let routes = HashMap::from([
+            ("/live.mpd", Canned::ok(mpd, "application/dash+xml")),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), false);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        let crc = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Finding(f) if f.rule == "SCTE35_CRC"))
+            .count();
+        assert_eq!(crc, 1, "one warning across several MPD refreshes");
     }
 }

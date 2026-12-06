@@ -21,6 +21,7 @@ pub enum DiagnosticReasonCode {
     ErrBudgetDriftExceeded,
     ErrDohResolutionFailed,
     ErrCdnSyncSkew,
+    ErrScte35CrcMismatch,
 }
 
 impl DiagnosticReasonCode {
@@ -44,6 +45,7 @@ impl DiagnosticReasonCode {
             Self::ErrBudgetDriftExceeded => "ERR_BUDGET_DRIFT_EXCEEDED",
             Self::ErrDohResolutionFailed => "ERR_DOH_RESOLUTION_FAILED",
             Self::ErrCdnSyncSkew => "ERR_CDN_SYNC_SKEW",
+            Self::ErrScte35CrcMismatch => "ERR_SCTE35_CRC_MISMATCH",
         }
     }
 
