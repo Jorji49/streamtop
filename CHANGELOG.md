@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.9.0] - Unreleased
+
+### Changed
+
+- `check`, `scte35`, `completions`, and `man` are real subcommands instead of being matched on the first argument. `streamtop URL` still starts the monitor, and `streamtop help` and `streamtop help check` now print help. `--timeout`, `-H`, and `-A` given before `check` apply to it, so `streamtop --timeout 5 check list.m3u` works. Other monitor options before a subcommand (for example `streamtop --grid check list.m3u`) are a usage error with exit code 2.
+- `streamtop scte35` checks the CRC-32 of the splice_info_section. A CRC mismatch or a section shorter than its `section_length` still prints the decode, then prints an error and exits 1. `--ignore-crc` prints a warning instead and exits 0. Live HLS SCTE-35 tags are decoded as before, without a CRC check.
+- DASH manifests are parsed with `dash-mpd-core` instead of the full `dash-mpd` crate. streamtop only used its parser, and the change removes about 20 crates from the build.
+- Clipboard support is a default `clipboard` feature. `cargo install streamtop --no-default-features` builds without the system clipboard dependency; copy shortcuts then report that the clipboard is unavailable.
+- Release builds use fat LTO, one codegen unit, and stripped symbols. A Linux x86_64 build goes from 21.7 MB to 11.4 MB. Panics still unwind, so a panic in one polling task does not take down the process.
+
+### Fixed
+
+- A relative `#EXT-X-KEY` URI (for example `URI="key.bin"`) is resolved against the playlist URL before the AES-128 key is fetched. It used to fail with "relative URL without a base".
+- `url` is updated to 2.5.9 for RUSTSEC-2026-0592, and a yanked `pin-project-lite` release is replaced.
+
+### Internal
+
+- Unit tests for the HLS poller, the DASH poller, and segment fetching, plus chaos tests that run the real pollers against a local server: slow and missing segments, a frozen playlist, a media sequence gap, missing, short, and wrong AES-128 keys, 5xx responses, redirect loops, and a flaky manifest.
+- CI builds and tests on Rust 1.88, the declared `rust-version`, and checks the build without default features.
+- Crate-wide clippy allows for casts and long functions are replaced by allows on the module or item that needs them, with the reason. `container_probe` is split into `emsg`, `fmp4`, `ts`, and `nal` modules, and the CLI moved out of `main.rs`.
+- `deny.toml` explains why the chrono unmaintained notice (RUSTSEC-2026-0543) stays ignored: there is no fixed release, and both m3u8-rs and dash-mpd-core require chrono.
+
 ## [1.8.0] - 2026-11-09
 
 ### Added

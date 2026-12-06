@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: Jorji49.streamtop
-PackageVersion: 1.8.0
+PackageVersion: 1.9.0
 InstallerLocale: en-US
 InstallerType: zip
 NestedInstallerType: portable
@@ -15,7 +15,7 @@ Dependencies:
     - PackageIdentifier: Microsoft.VCRedist.2015+.x64
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Jorji49/streamtop/releases/download/v1.8.0/streamtop-windows-x86_64-1.8.0.zip
+    InstallerUrl: https://github.com/Jorji49/streamtop/releases/download/v1.9.0/streamtop-windows-x86_64-1.9.0.zip
     InstallerSha256: C0A38C585B6B1DB73877A09A46AB0E38D7A5EBAF63F39524482E8E4FCC16402C
 ManifestType: installer
 ManifestVersion: 1.28.0
