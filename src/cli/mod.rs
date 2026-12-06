@@ -71,6 +71,8 @@ does not match or is cut off. --ignore-crc turns the CRC check into a warning.";
 #[derive(Debug, Parser)]
 #[command(
     name = "streamtop",
+    // Fixed, so help reads `streamtop` on Windows too, not `streamtop.exe`.
+    bin_name = "streamtop",
     version,
     about = "HLS/DASH/IPTV stream diagnostics TUI",
     subcommand_negates_reqs = true,
@@ -1092,6 +1094,17 @@ mod tests {
         };
         assert!(cli.agent.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn usage_names_streamtop_even_when_run_as_streamtop_exe() {
+        let Err(InvocationError::Clap(err)) =
+            parse_invocation(["C:\\bin\\streamtop.exe", "help", "check"])
+        else {
+            panic!("help should come back as a clap error");
+        };
+        let text = err.render().to_string();
+        assert!(text.contains("Usage: streamtop check"), "{text}");
     }
 
     #[test]
