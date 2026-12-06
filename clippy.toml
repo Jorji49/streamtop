@@ -1,5 +1,5 @@
 # streamtop clippy workspace config.
-# Pedantic/nursery lint allows for binary parsers live in src/lib.rs (crate attributes).
+# Crate-wide allows in src/lib.rs are documentation policy only; other allows sit on the item or module that needs them, with the reason.
 # CI: cargo clippy --all-targets --all-features -- -D warnings -W clippy::pedantic -W clippy::nursery
 
 avoid-breaking-exported-api = false

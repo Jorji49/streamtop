@@ -66,7 +66,7 @@ pub async fn traced_get(
     .map_err(|_| eyre!("DNS lookup timeout"))?
     .wrap_err("DNS lookup failed")?
     .collect::<Vec<SocketAddr>>();
-    let dns_ms = dns_start.elapsed().as_millis() as u64;
+    let dns_ms = crate::engine::num::millis(dns_start.elapsed());
     if addrs.is_empty() {
         return Err(eyre!("DNS returned no addresses for {host}"));
     }
@@ -77,7 +77,7 @@ pub async fn traced_get(
         .await
         .map_err(|_| eyre!("TCP connect timeout"))?
         .wrap_err("TCP connect failed")?;
-    let tcp_ms = tcp_start.elapsed().as_millis() as u64;
+    let tcp_ms = crate::engine::num::millis(tcp_start.elapsed());
     tcp.set_nodelay(true).ok();
 
     let mut tls_ms = None;
@@ -110,7 +110,7 @@ pub async fn traced_get(
             .await
             .map_err(|_| eyre!("TLS handshake timeout"))?
             .wrap_err("TLS handshake failed")?;
-        tls_ms = Some(tls_start.elapsed().as_millis() as u64);
+        tls_ms = Some(crate::engine::num::millis(tls_start.elapsed()));
 
         exchange(&mut tls, &request, max_body, DEFAULT_TIMEOUT).await?
     } else {
@@ -118,7 +118,7 @@ pub async fn traced_get(
         exchange(&mut stream, &request, max_body, DEFAULT_TIMEOUT).await?
     };
 
-    let download_ms = total_start.elapsed().as_millis() as u64;
+    let download_ms = crate::engine::num::millis(total_start.elapsed());
     let chunked_transfer = headers_indicate_chunked(&headers);
     Ok(TracedResponse {
         status,
@@ -159,7 +159,8 @@ where
         Err(_) => Err(eyre!("HTTP read timeout after {}s", timeout.as_secs())),
         Ok(Err(err)) => Err(err),
         Ok(Ok((status, headers, body, header_done))) => {
-            let ttfb = header_done.unwrap_or_else(|| write_start.elapsed().as_millis() as u64);
+            let ttfb =
+                header_done.unwrap_or_else(|| crate::engine::num::millis(write_start.elapsed()));
             Ok((status, headers, body, ttfb))
         }
     }
@@ -190,7 +191,7 @@ async fn read_http_response<S: AsyncReadExt + Unpin>(
             return Err(eyre!("connection closed before HTTP headers"));
         }
         if header_ms.is_none() {
-            header_ms = Some(header_start.elapsed().as_millis() as u64);
+            header_ms = Some(crate::engine::num::millis(header_start.elapsed()));
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = find_header_end(&buf) {
@@ -408,7 +409,7 @@ pub async fn pinned_get_range(
             .wrap_err("TCP connect failed")?;
         exchange(&mut tcp, &request, Some(max_body), timeout).await?
     };
-    Ok((status, started.elapsed().as_millis() as u64))
+    Ok((status, crate::engine::num::millis(started.elapsed())))
 }
 
 #[cfg(test)]

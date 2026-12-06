@@ -1,4 +1,12 @@
-//! WebVTT / TTML subtitle payload inspection and PTS drift correlation.
+//! `WebVTT` / TTML subtitle payload inspection and PTS drift correlation.
+
+// Cue times are converted to i64 for signed drift; cue counts fit u32.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use crate::models::SubtitleSyncInfo;
 

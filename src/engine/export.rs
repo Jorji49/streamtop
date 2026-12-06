@@ -1,5 +1,8 @@
 //! curl / HAR export for debugging and incident reports.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};

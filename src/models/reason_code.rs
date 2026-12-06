@@ -24,7 +24,7 @@ pub enum DiagnosticReasonCode {
 }
 
 impl DiagnosticReasonCode {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::ErrHttpRedirectLoop => "ERR_HTTP_REDIRECT_LOOP",
             Self::ErrRtfStallRisk => "ERR_RTF_STALL_RISK",

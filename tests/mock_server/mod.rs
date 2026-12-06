@@ -1,5 +1,8 @@
 //! In-memory Tokio HTTP server serving synthetic HLS/DASH/TS for hermetic tests.
 
+// Routes match the exact lowercase paths this server hands out.
+#![allow(clippy::case_sensitive_file_extension_comparisons)]
+
 mod fixtures;
 
 use std::fs;

@@ -1,4 +1,7 @@
-//! Binary SCTE-35 splice_info_section decoder (Base64 / Hex / raw bytes).
+//! Binary SCTE-35 `splice_info_section` decoder (Base64 / Hex / raw bytes).
+
+// 90 kHz tick counts (33-bit PTS, 40-bit durations) are converted to f64 seconds; they fit the f64 mantissa.
+#![allow(clippy::cast_precision_loss)]
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -15,7 +18,7 @@ pub enum SpliceCommandType {
 }
 
 impl SpliceCommandType {
-    pub fn from_u8(v: u8) -> Self {
+    pub const fn from_u8(v: u8) -> Self {
         match v {
             0x00 => Self::SpliceNull,
             0x04 => Self::SpliceSchedule,
@@ -27,7 +30,7 @@ impl SpliceCommandType {
         }
     }
 
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::SpliceNull => "Splice Null",
             Self::SpliceSchedule => "Splice Schedule",
@@ -85,18 +88,18 @@ pub struct SpliceInfoSection {
     pub out_of_network_indicator: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splice_event_id: Option<u32>,
-    /// PTS time in 90 kHz ticks (SCTE-35 splice_time).
+    /// PTS time in 90 kHz ticks (SCTE-35 `splice_time`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pts_time: Option<u64>,
     /// `pts_time / 90_000` seconds when PTS is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pts_time_secs: Option<f64>,
-    /// SpliceInsert / SpliceSchedule break_duration (90 kHz ticks → seconds).
+    /// `SpliceInsert` / `SpliceSchedule` `break_duration` (90 kHz ticks → seconds).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub break_duration_secs: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub break_auto_return: Option<bool>,
-    /// Number of scheduled splice events (SpliceSchedule).
+    /// Number of scheduled splice events (`SpliceSchedule`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splice_count: Option<u8>,
     pub descriptors: Vec<SegmentationDescriptor>,
@@ -159,7 +162,7 @@ impl SpliceInfoSection {
     }
 }
 
-pub fn upid_type_name(id: u8) -> &'static str {
+pub const fn upid_type_name(id: u8) -> &'static str {
     // SCTE-35 Table 21 (segmentation_upid_type).
     match id {
         0x00 => "Not Used",
@@ -318,7 +321,7 @@ pub fn decode_cli_input(raw: &str) -> Result<Vec<u8>, String> {
 /// Multi-line, human-readable view of a decoded section for `streamtop scte35`.
 pub fn render_text(sec: &SpliceInfoSection) -> String {
     use std::fmt::Write as _;
-    fn yn(b: bool) -> &'static str {
+    const fn yn(b: bool) -> &'static str {
         if b {
             "yes"
         } else {
@@ -513,6 +516,7 @@ pub fn check_scte35_crc(data: &[u8]) -> Scte35Crc {
     }
 }
 
+#[allow(clippy::too_many_lines)] // fields are read in section order
 pub fn parse_scte35_bytes(data: &[u8]) -> Option<SpliceInfoSection> {
     if data.len() > crate::models::MAX_SCTE35_BYTES {
         return None;
@@ -719,11 +723,11 @@ fn parse_splice_time(data: &[u8]) -> (Option<u64>, usize) {
         if data.len() < 5 {
             return (None, data.len());
         }
-        let pts = (((data[0] as u64) & 0x01) << 32)
-            | ((data[1] as u64) << 24)
-            | ((data[2] as u64) << 16)
-            | ((data[3] as u64) << 8)
-            | data[4] as u64;
+        let pts = ((u64::from(data[0]) & 0x01) << 32)
+            | (u64::from(data[1]) << 24)
+            | (u64::from(data[2]) << 16)
+            | (u64::from(data[3]) << 8)
+            | u64::from(data[4]);
         (Some(pts), 5)
     } else {
         (None, 1)
@@ -733,14 +737,15 @@ fn parse_splice_time(data: &[u8]) -> (Option<u64>, usize) {
 fn read_break_duration(data: &[u8]) -> Option<(u64, bool)> {
     let bytes = crate::engine::slice_util::subslice_len(data, 0, 5)?;
     let auto_return = bytes[0] & 0x80 != 0;
-    let ticks = (((bytes[0] as u64) & 0x01) << 32)
-        | ((bytes[1] as u64) << 24)
-        | ((bytes[2] as u64) << 16)
-        | ((bytes[3] as u64) << 8)
-        | bytes[4] as u64;
+    let ticks = ((u64::from(bytes[0]) & 0x01) << 32)
+        | (u64::from(bytes[1]) << 24)
+        | (u64::from(bytes[2]) << 16)
+        | (u64::from(bytes[3]) << 8)
+        | u64::from(bytes[4]);
     Some((ticks, auto_return))
 }
 
+#[allow(clippy::too_many_lines)] // fields are read in descriptor order
 fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> {
     if body.len() < 12 {
         return None;
@@ -792,11 +797,11 @@ fn parse_segmentation_descriptor(body: &[u8]) -> Option<SegmentationDescriptor> 
         if off + 5 > body.len() {
             return None;
         }
-        let ticks = ((body[off] as u64) << 32)
-            | ((body[off + 1] as u64) << 24)
-            | ((body[off + 2] as u64) << 16)
-            | ((body[off + 3] as u64) << 8)
-            | body[off + 4] as u64;
+        let ticks = (u64::from(body[off]) << 32)
+            | (u64::from(body[off + 1]) << 24)
+            | (u64::from(body[off + 2]) << 16)
+            | (u64::from(body[off + 3]) << 8)
+            | u64::from(body[off + 4]);
         duration_secs = Some(ticks as f64 / 90_000.0);
         off += 5;
     }

@@ -1,5 +1,8 @@
 //! Unified glass-to-glass latency: correlate `prft`, HLS PDT, and DASH availability.
 
+// Unix millisecond timestamps are converted to i64 to take signed differences; they are far below i64::MAX.
+#![allow(clippy::cast_possible_wrap)]
+
 use chrono::{DateTime, Utc};
 
 use crate::models::G2gMetrics;
@@ -37,7 +40,7 @@ pub fn compute_g2g(
 pub fn wall_now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, crate::engine::num::millis)
 }
 
 #[cfg(test)]

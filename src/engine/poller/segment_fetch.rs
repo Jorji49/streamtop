@@ -1,3 +1,12 @@
+// DEEP_WIRE_PROBE_BYTES is a 64 KiB constant, so the casts to usize cannot truncate.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::time::Instant;
 
 use chrono::Utc;
@@ -234,6 +243,7 @@ impl ManifestPoller {
             );
         }
     }
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one segment: fetch, probes and the events they produce
     pub(super) async fn process_segment(
         &self,
         media_url: &Url,
@@ -334,7 +344,7 @@ impl ManifestPoller {
                 wire.timing
                     .moof_base_decode_time
                     .zip(wire.timing.moof_timescale)
-                    .map(|(b, ts)| b as f64 * 1000.0 / ts as f64)
+                    .map(|(b, ts)| b as f64 * 1000.0 / f64::from(ts))
             }) {
                 linter.lint_pdt_wire_drift(pdt_ms, wire_pts_ms, media_sequence);
             }
@@ -598,7 +608,7 @@ impl ManifestPoller {
         let status = response.status();
         let code = status.as_u16();
         let headers = self.capture_headers(response.headers());
-        let ttfb_ms = started.elapsed().as_millis() as u64;
+        let ttfb_ms = crate::engine::num::millis(started.elapsed());
         if !status.is_success() {
             self.note_exchange(
                 ExchangeKind::Segment,
@@ -636,7 +646,7 @@ impl ManifestPoller {
             }
         }
 
-        let download_ms = started.elapsed().as_millis() as u64;
+        let download_ms = crate::engine::num::millis(started.elapsed());
         let mut network = timing_from_reqwest_version(version, started, ttfb_ms);
         network.transfer_ms = Some(download_ms.saturating_sub(ttfb_ms));
         if version == reqwest::Version::HTTP_3 {
@@ -769,7 +779,7 @@ impl ManifestPoller {
         let status = response.status();
         let code = status.as_u16();
         let headers = self.capture_headers(response.headers());
-        let ttfb_ms = started.elapsed().as_millis() as u64;
+        let ttfb_ms = crate::engine::num::millis(started.elapsed());
         if !(status.is_success() || code == 206) {
             self.note_exchange(
                 ExchangeKind::Segment,
@@ -808,7 +818,7 @@ impl ManifestPoller {
                 break;
             }
         }
-        let download_ms = started.elapsed().as_millis() as u64;
+        let download_ms = crate::engine::num::millis(started.elapsed());
         let transferred = buf.len() as u64;
         let size_bytes = if declared > 0 {
             declared
@@ -897,7 +907,7 @@ pub(super) async fn read_local_segment(
     } else {
         read_file_limited(path, cap).await?
     };
-    let ttfb_ms = started.elapsed().as_millis() as u64;
+    let ttfb_ms = crate::engine::num::millis(started.elapsed());
     let slice = data.as_slice();
     let wire = deep_wire_probe(slice);
     let container = if wire.container == ContainerKind::Unknown {
@@ -905,7 +915,7 @@ pub(super) async fn read_local_segment(
     } else {
         wire.container
     };
-    let download_ms = started.elapsed().as_millis() as u64;
+    let download_ms = crate::engine::num::millis(started.elapsed());
     Ok(SegmentFetch {
         size_bytes,
         transferred_bytes: slice.len() as u64,
@@ -960,7 +970,7 @@ mod tests {
         let cap = usize::try_from(DEEP_WIRE_PROBE_BYTES).unwrap();
         assert_eq!(probe_slice(&[1, 2, 3]), [1, 2, 3]);
         assert_eq!(probe_slice(&vec![0u8; cap + 500]).len(), cap);
-        assert!(probe_slice(&[]).is_empty());
+        assert_eq!(probe_slice(&[]), Vec::<u8>::new());
     }
 
     #[test]

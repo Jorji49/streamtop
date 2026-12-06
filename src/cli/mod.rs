@@ -305,7 +305,7 @@ pub struct Scte35Args {
     /// Print JSON instead of text
     #[arg(long = "json")]
     pub json: bool,
-    /// Exit 0 when the CRC_32 is wrong or missing (still prints a warning)
+    /// Exit 0 when the `CRC_32` is wrong or missing (still prints a warning)
     #[arg(long = "ignore-crc")]
     pub ignore_crc: bool,
 }
@@ -341,15 +341,15 @@ pub enum Invocation {
 /// `streamtop --timeout 5 check list.m3u`.
 const CHECK_SHARED_OPTIONS: [&str; 3] = ["timeout_secs", "headers", "user_agent"];
 
-/// Parse `argv` (including the program name). Clap errors, `--help` and
+/// Parse a command line (including the program name). Clap errors, `--help` and
 /// `--version` come back as `clap::Error`; call `.exit()` on them.
-pub fn parse_invocation<I, T>(argv: I) -> Result<Invocation, InvocationError>
+pub fn parse_invocation<I, T>(command_line: I) -> Result<Invocation, InvocationError>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     let matches = Cli::command()
-        .try_get_matches_from(argv)
+        .try_get_matches_from(command_line)
         .map_err(InvocationError::Clap)?;
     let mut cli = Cli::from_arg_matches(&matches).map_err(InvocationError::Clap)?;
     let Some(command) = cli.command.take() else {

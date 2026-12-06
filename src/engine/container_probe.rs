@@ -1,5 +1,14 @@
 //! Codec / resolution / FPS probe for fMP4 and MPEG-TS.
 
+// ISO BMFF / H.264 fields are fixed-width and length-checked before each read; box sizes the probe writes are small.
+// Media timestamps are converted to f64 seconds for display.
+// Wall-clock milliseconds are converted to i64 to take a signed glass-to-glass difference.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss
+)]
+
 use std::collections::HashMap;
 
 use crate::models::{ContainerKind, InbandEmsgInfo, WireProbeInfo, WireTimingInfo};
@@ -155,7 +164,7 @@ fn detect_silent_audio(data: &[u8]) -> bool {
     zeros * 100 / sample.len().max(1) > 92
 }
 
-const NTP_UNIX_EPOCH_OFFSET: u64 = 2208988800;
+const NTP_UNIX_EPOCH_OFFSET: u64 = 2_208_988_800;
 
 fn apply_prft(payload: &[u8], timing: &mut WireTimingInfo) {
     if payload.len() < 24 {
@@ -188,7 +197,7 @@ fn apply_prft(payload: &[u8], timing: &mut WireTimingInfo) {
         timing.prft_ntp_unix_ms = Some(unix_ms);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(unix_ms, |d| d.as_millis() as u64);
+            .map_or(unix_ms, crate::engine::num::millis);
         timing.glass_to_glass_ms = Some(now_ms as i64 - unix_ms as i64);
     }
 }
@@ -317,7 +326,7 @@ fn fmp4_keyframe_pts_sec(bytes: &[u8]) -> Option<f64> {
     let trun = trun?;
     let ticks = trun_first_sync_decode_ticks(&trun, base, default_duration, default_flags)?;
     let scale = timescale.max(1);
-    Some(ticks as f64 / scale as f64)
+    Some(ticks as f64 / f64::from(scale))
 }
 
 fn parse_tfdt(payload: &[u8]) -> Option<u64> {
@@ -339,27 +348,29 @@ fn parse_tfdt(payload: &[u8]) -> Option<u64> {
             payload[11],
         ]))
     } else if payload.len() >= 8 {
-        Some(u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as u64)
+        Some(u64::from(u32::from_be_bytes([
+            payload[4], payload[5], payload[6], payload[7],
+        ])))
     } else {
         None
     }
 }
 
-fn parse_tfhd(payload: &[u8]) -> (u32, u32) {
+const fn parse_tfhd(payload: &[u8]) -> (u32, u32) {
     if payload.len() < 8 {
         return (0, 0);
     }
     let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
     let mut off = 8usize;
-    if flags & 0x000001 != 0 {
+    if flags & 0x0000_0001 != 0 {
         off += 8;
     }
-    if flags & 0x000002 != 0 {
+    if flags & 0x0000_0002 != 0 {
         off += 4;
     }
     let mut default_duration = 0u32;
     let mut default_flags = 0u32;
-    if flags & 0x000008 != 0 && off + 4 <= payload.len() {
+    if flags & 0x0000_0008 != 0 && off + 4 <= payload.len() {
         default_duration = u32::from_be_bytes([
             payload[off],
             payload[off + 1],
@@ -367,10 +378,10 @@ fn parse_tfhd(payload: &[u8]) -> (u32, u32) {
             payload[off + 3],
         ]);
         off += 4;
-    } else if flags & 0x000008 != 0 {
+    } else if flags & 0x0000_0008 != 0 {
         off += 4;
     }
-    if flags & 0x000010 != 0 && off + 4 <= payload.len() {
+    if flags & 0x0000_0010 != 0 && off + 4 <= payload.len() {
         default_flags = u32::from_be_bytes([
             payload[off],
             payload[off + 1],
@@ -395,15 +406,15 @@ fn trun_first_sync_decode_ticks(
     if sample_count == 0 {
         return trun_first_sample_sync(trun).filter(|&s| s).map(|_| base);
     }
-    let has_duration = flags & 0x000100 != 0;
-    let has_composition = flags & 0x000200 != 0;
-    let has_sample_flags = flags & 0x000400 != 0;
+    let has_duration = flags & 0x0000_0100 != 0;
+    let has_composition = flags & 0x0000_0200 != 0;
+    let has_sample_flags = flags & 0x0000_0400 != 0;
     let mut off = 8usize;
-    if flags & 0x000001 != 0 {
+    if flags & 0x0000_0001 != 0 {
         off += 4;
     }
     let mut first_flags = default_flags;
-    if flags & 0x000004 != 0 {
+    if flags & 0x0000_0004 != 0 {
         if off + 4 > trun.len() {
             return None;
         }
@@ -688,17 +699,17 @@ fn parse_hvcc(hvcc: &[u8], info: &mut WireProbeInfo) {
     }
 }
 
-fn trun_first_sample_sync(trun: &[u8]) -> Option<bool> {
+const fn trun_first_sample_sync(trun: &[u8]) -> Option<bool> {
     if trun.len() < 8 {
         return None;
     }
     let version = trun[0];
     let flags = u32::from_be_bytes([0, trun[1], trun[2], trun[3]]);
     let mut off = 8usize;
-    if flags & 0x000001 != 0 {
+    if flags & 0x0000_0001 != 0 {
         off += 4;
     }
-    if flags & 0x000004 != 0 {
+    if flags & 0x0000_0004 != 0 {
         if off + 4 > trun.len() {
             return None;
         }
@@ -708,19 +719,19 @@ fn trun_first_sample_sync(trun: &[u8]) -> Option<bool> {
         return Some(!non_sync);
     }
     let _ = version;
-    if flags & 0x000400 != 0 {
+    if flags & 0x0000_0400 != 0 {
         let sample_count = u32::from_be_bytes([trun[4], trun[5], trun[6], trun[7]]) as usize;
         if sample_count == 0 {
             return None;
         }
         let mut so = off;
-        if flags & 0x000100 != 0 {
+        if flags & 0x0000_0100 != 0 {
             so += 4;
         }
-        if flags & 0x000200 != 0 {
+        if flags & 0x0000_0200 != 0 {
             so += 4;
         }
-        if flags & 0x000400 != 0 {
+        if flags & 0x0000_0400 != 0 {
             if so + 4 > trun.len() {
                 return None;
             }
@@ -843,7 +854,7 @@ fn packet_pid(pkt: &[u8]) -> u16 {
     if pkt.len() < 3 {
         return 0x1fff;
     }
-    (((pkt[1] as u16) & 0x1f) << 8) | pkt[2] as u16
+    ((u16::from(pkt[1]) & 0x1f) << 8) | u16::from(pkt[2])
 }
 
 fn has_pes_start(pkt: &[u8]) -> bool {
@@ -877,7 +888,7 @@ fn parse_pat_pmt_pid(pkt: &[u8]) -> Option<u16> {
     let mut off = 8usize;
     while off + 4 <= section.len() {
         let program = u16::from_be_bytes([section[off], section[off + 1]]);
-        let pid = (((section[off + 2] as u16) & 0x1f) << 8) | section[off + 3] as u16;
+        let pid = ((u16::from(section[off + 2]) & 0x1f) << 8) | u16::from(section[off + 3]);
         if program != 0 {
             return Some(pid);
         }
@@ -902,7 +913,7 @@ fn parse_pmt(pkt: &[u8]) -> Option<(u16, u8, Option<u16>, Option<u8>)> {
     let mut audio_st = None;
     while off + 5 <= end {
         let stream_type = section[off];
-        let es_pid = (((section[off + 1] as u16) & 0x1f) << 8) | section[off + 2] as u16;
+        let es_pid = ((u16::from(section[off + 1]) & 0x1f) << 8) | u16::from(section[off + 2]);
         let es_info_len = (((section[off + 3] as usize) & 0x0f) << 8) | section[off + 4] as usize;
         match stream_type {
             0x1b | 0x24 | 0xea if video.is_none() => {
@@ -1006,7 +1017,7 @@ fn parse_adts_header(data: &[u8], info: &mut WireProbeInfo) {
     }
 }
 
-fn ts_audio_codec(stream_type: u8) -> Option<&'static str> {
+const fn ts_audio_codec(stream_type: u8) -> Option<&'static str> {
     match stream_type {
         0x03 => Some("mp3"),
         0x04 | 0x81 => Some("ac-3"),
@@ -1138,11 +1149,11 @@ fn scan_nal_list(nals: &[&[u8]], hevc: bool) -> KeyframeStats {
     }
 }
 
-fn is_h264_idr_nal(header: u8) -> bool {
+const fn is_h264_idr_nal(header: u8) -> bool {
     (header & 0x1f) == 5
 }
 
-fn is_h265_idr_nal(header: u8) -> bool {
+const fn is_h265_idr_nal(header: u8) -> bool {
     matches!((header >> 1) & 0x3f, 19 | 20)
 }
 
@@ -1162,7 +1173,7 @@ struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    const fn new(data: &'a [u8]) -> Self {
         Self { data, bit: 0 }
     }
 
@@ -1171,7 +1182,7 @@ impl<'a> BitReader<'a> {
             return None;
         }
         let b = self.data[self.bit / 8];
-        let v = ((b >> (7 - (self.bit % 8))) & 1) as u32;
+        let v = u32::from((b >> (7 - (self.bit % 8))) & 1);
         self.bit += 1;
         Some(v)
     }
@@ -1219,6 +1230,7 @@ fn rbsp_from_nal(nal: &[u8]) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_lines)] // SPS fields are read in bitstream order
 fn apply_h264_sps(nal: &[u8], info: &mut WireProbeInfo) {
     let body = if !nal.is_empty() && nal[0] & 0x1f == 7 {
         &nal[1..]
@@ -1335,9 +1347,9 @@ fn apply_h264_sps(nal: &[u8], info: &mut WireProbeInfo) {
             let fixed = br.read_bit().unwrap_or(0);
             if num_units > 0 && time_scale > 0 {
                 let fps = if fixed == 0 {
-                    time_scale as f64 / num_units as f64
+                    f64::from(time_scale) / f64::from(num_units)
                 } else {
-                    time_scale as f64 / (2.0 * num_units as f64)
+                    f64::from(time_scale) / (2.0 * f64::from(num_units))
                 };
                 if fps > 0.0 && fps < 120.0 {
                     info.frame_rate = Some(fps);
@@ -1537,7 +1549,12 @@ fn apply_sidx(payload: &[u8], timing: &mut WireTimingInfo) {
         )
     } else {
         (
-            u32::from_be_bytes([payload[12], payload[13], payload[14], payload[15]]) as u64,
+            u64::from(u32::from_be_bytes([
+                payload[12],
+                payload[13],
+                payload[14],
+                payload[15],
+            ])),
             22usize,
         )
     };
@@ -1545,7 +1562,10 @@ fn apply_sidx(payload: &[u8], timing: &mut WireTimingInfo) {
     if payload.len() < ref_count_off + 2 {
         return;
     }
-    let ref_count = u16::from_be_bytes([payload[ref_count_off], payload[ref_count_off + 1]]) as u32;
+    let ref_count = u32::from(u16::from_be_bytes([
+        payload[ref_count_off],
+        payload[ref_count_off + 1],
+    ]));
     timing.sidx_reference_count = Some(ref_count);
     let first_ref = ref_count_off + 2;
     if ref_count > 0 && payload.len() >= first_ref + 12 {
@@ -1564,14 +1584,14 @@ fn parse_trun_timeline(trun: &[u8], default_duration: u32, default_flags: u32) -
     }
     let flags = u32::from_be_bytes([0, trun[1], trun[2], trun[3]]);
     let sample_count = u32::from_be_bytes([trun[4], trun[5], trun[6], trun[7]]);
-    let has_duration = flags & 0x000100 != 0;
-    let has_sample_flags = flags & 0x000400 != 0;
+    let has_duration = flags & 0x0000_0100 != 0;
+    let has_sample_flags = flags & 0x0000_0400 != 0;
     let mut off = 8usize;
-    if flags & 0x000001 != 0 {
+    if flags & 0x0000_0001 != 0 {
         off += 4;
     }
     let mut first_flags = default_flags;
-    if flags & 0x000004 != 0 && off + 4 <= trun.len() {
+    if flags & 0x0000_0004 != 0 && off + 4 <= trun.len() {
         first_flags = u32::from_be_bytes([trun[off], trun[off + 1], trun[off + 2], trun[off + 3]]);
         off += 4;
     }
@@ -1585,7 +1605,7 @@ fn parse_trun_timeline(trun: &[u8], default_duration: u32, default_flags: u32) -
             duration = u32::from_be_bytes([trun[off], trun[off + 1], trun[off + 2], trun[off + 3]]);
             off += 4;
         }
-        if flags & 0x000200 != 0 {
+        if flags & 0x0000_0200 != 0 {
             off = off.saturating_add(4);
         }
         if has_sample_flags {
@@ -1855,7 +1875,7 @@ mod tests {
         payload[22..24].copy_from_slice(&1u16.to_be_bytes());
         payload[24..28].copy_from_slice(&1u32.to_be_bytes());
         payload[28..32].copy_from_slice(&4096u32.to_be_bytes());
-        payload[32..36].copy_from_slice(&180000u32.to_be_bytes());
+        payload[32..36].copy_from_slice(&180_000_u32.to_be_bytes());
         let total_len = 8 + payload.len();
         let mut buf = vec![0u8; total_len];
         buf[0..4].copy_from_slice(&(total_len as u32).to_be_bytes());
@@ -1865,7 +1885,7 @@ mod tests {
         assert_eq!(timing.sidx_timescale, Some(90000));
         assert_eq!(timing.sidx_earliest_presentation_time, Some(1000));
         assert_eq!(timing.sidx_reference_count, Some(1));
-        assert_eq!(timing.sidx_first_subsegment_duration_ticks, Some(180000));
+        assert_eq!(timing.sidx_first_subsegment_duration_ticks, Some(180_000));
     }
 
     #[test]

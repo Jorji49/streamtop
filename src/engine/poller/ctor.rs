@@ -69,7 +69,7 @@ impl ManifestPoller {
     }
 
     #[must_use]
-    pub fn with_clearkey(mut self, spec: Option<ClearKeySpec>) -> Self {
+    pub const fn with_clearkey(mut self, spec: Option<ClearKeySpec>) -> Self {
         self.clearkey = spec;
         self
     }

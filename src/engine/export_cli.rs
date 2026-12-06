@@ -16,7 +16,7 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReportHtml => "report-html",
             Self::ReportJson => "report-json",
@@ -88,7 +88,7 @@ impl ExportPlan {
         }
     }
 
-    pub fn wants_any(&self) -> bool {
+    pub const fn wants_any(&self) -> bool {
         !self.exports.is_empty()
     }
 

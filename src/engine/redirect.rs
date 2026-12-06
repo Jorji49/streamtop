@@ -31,11 +31,11 @@ pub enum RedirectLoopError {
 }
 
 impl RedirectLoopError {
-    pub fn reason_code() -> DiagnosticReasonCode {
+    pub const fn reason_code() -> DiagnosticReasonCode {
         DiagnosticReasonCode::ErrHttpRedirectLoop
     }
 
-    pub fn message(self) -> &'static str {
+    pub const fn message(self) -> &'static str {
         match self {
             Self::LimitExceeded => "redirect hop limit exceeded",
             Self::CycleDetected => "redirect cycle detected",

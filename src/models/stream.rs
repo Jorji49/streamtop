@@ -1,3 +1,12 @@
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Window lengths are clamped to u8::MAX before the cast.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::collections::VecDeque;
 
 use chrono::{DateTime, Utc};
@@ -15,7 +24,7 @@ pub const BUFFER_STALL_THRESHOLD_SECS: f64 = 4.0;
 pub const RANGE_PROBE_BYTES: u64 = 2048;
 /// Bytes fetched for wire probe (SPS/PPS / moov / PAT-PMT).
 pub const DEEP_WIRE_PROBE_BYTES: u64 = 65535;
-/// Bounded poller->UI/webhook queue; full = drop (prefer latest via try_send).
+/// Bounded poller->UI/webhook queue; full = drop (prefer latest via `try_send`).
 pub const EVENT_CHANNEL_CAPACITY: usize = 512;
 pub const AUDIT_REPORT_JSON: &str = "audit_report.json";
 pub const AUDIT_REPORT_CSV: &str = "audit_report.csv";
@@ -80,7 +89,7 @@ pub enum AuditVerdict {
 }
 
 impl AuditVerdict {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Live => "LIVE",
             Self::Error => "ERROR",
@@ -222,7 +231,7 @@ pub struct WireProbeInfo {
     pub inband_emsg: Vec<InbandEmsgInfo>,
 }
 
-/// ISO BMFF `emsg` inband event (DASH EventMessage).
+/// ISO BMFF `emsg` inband event (DASH `EventMessage`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InbandEmsgInfo {
     pub version: u8,
@@ -294,7 +303,7 @@ pub struct WireTimingInfo {
 }
 
 impl WireTimingInfo {
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.sidx_reference_count.is_none()
             && self.sidx_timescale.is_none()
             && self.sidx_earliest_presentation_time.is_none()
@@ -456,7 +465,7 @@ pub enum HttpVersion {
 }
 
 impl HttpVersion {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::H1 => "h1.1",
             Self::H2 => "h2",
@@ -464,11 +473,11 @@ impl HttpVersion {
         }
     }
 
-    pub fn as_metric_label(self) -> &'static str {
+    pub const fn as_metric_label(self) -> &'static str {
         self.as_str()
     }
 
-    pub fn from_reqwest(version: reqwest::Version) -> Self {
+    pub const fn from_reqwest(version: reqwest::Version) -> Self {
         match version {
             reqwest::Version::HTTP_2 => Self::H2,
             reqwest::Version::HTTP_3 => Self::H3,
@@ -506,7 +515,7 @@ pub struct NetworkTiming {
     /// Response body transfer after TTFB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_ms: Option<u64>,
-    /// DoH JSON lookup latency when `--doh-provider` is active.
+    /// `DoH` JSON lookup latency when `--doh-provider` is active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doh_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -537,7 +546,7 @@ impl NetworkTiming {
     }
 
     #[must_use]
-    pub fn with_transfer(mut self, download_ms: u64) -> Self {
+    pub const fn with_transfer(mut self, download_ms: u64) -> Self {
         self.transfer_ms = Some(download_ms.saturating_sub(self.ttfb_ms));
         self
     }
@@ -600,7 +609,7 @@ pub enum ContainerKind {
 }
 
 impl ContainerKind {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ts => "MPEG-TS",
             Self::Fmp4 => "fMP4/CMAF",
@@ -626,7 +635,7 @@ pub struct DlDurHud {
 }
 
 impl DlDurHud {
-    pub fn clear(&mut self) {
+    pub const fn clear(&mut self) {
         self.len = 0;
         self.state = DlToDurState::Normal;
     }
@@ -647,7 +656,7 @@ impl DlDurHud {
         std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("-")
     }
 
-    pub fn is_visible(&self) -> bool {
+    pub const fn is_visible(&self) -> bool {
         self.len > 0
     }
 }
@@ -865,11 +874,11 @@ pub enum LatencyState {
 }
 
 impl LatencyState {
-    pub fn is_estimated(&self) -> bool {
+    pub const fn is_estimated(&self) -> bool {
         matches!(self, Self::Estimated(_))
     }
 
-    pub fn is_measured(&self) -> bool {
+    pub const fn is_measured(&self) -> bool {
         matches!(self, Self::Measured(_))
     }
 
@@ -905,7 +914,7 @@ pub enum DiagCategory {
 }
 
 impl DiagCategory {
-    pub fn tag(self) -> &'static str {
+    pub const fn tag(self) -> &'static str {
         match self {
             Self::Rfc => "RFC",
             Self::Stalling => "ORIGIN",
@@ -1059,7 +1068,7 @@ pub enum CacheVerdict {
 
 impl CacheVerdict {
     /// Short TUI badge for Hit / Miss / Unknown (used by `CdnEdgeInfo::badge`).
-    pub fn badge(self) -> &'static str {
+    pub const fn badge(self) -> &'static str {
         match self {
             Self::Hit => "HIT (Edge)",
             Self::Miss => "MISS (Origin)",
@@ -1075,7 +1084,7 @@ pub enum StreamProtocol {
 }
 
 impl StreamProtocol {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Hls => "HLS",
             Self::Dash => "DASH",
@@ -1086,7 +1095,7 @@ impl StreamProtocol {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CdnEdgeInfo {
     pub verdict: CacheVerdict,
-    /// Detected CDN / cache provider (Akamai, Cloudflare, CloudFront, Fastly, …).
+    /// Detected CDN / cache provider (Akamai, Cloudflare, `CloudFront`, Fastly, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1273,7 +1282,7 @@ pub struct G2gMetrics {
 }
 
 impl G2gMetrics {
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.ingestion_lag_ms.is_none()
             && self.edge_propagation_ms.is_none()
             && self.g2g_total_ms.is_none()
@@ -1313,7 +1322,7 @@ pub struct PsshProbeInfo {
 }
 
 impl PsshProbeInfo {
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }
@@ -1339,7 +1348,7 @@ pub struct DrmInfo {
     pub license_http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_error: Option<String>,
-    /// `GET` range probe or `POST` ClearKey JSON license request.
+    /// `GET` range probe or `POST` `ClearKey` JSON license request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_method: Option<String>,
     /// Parsed PSSH entries from manifest or fMP4 wire probe.
@@ -1365,6 +1374,7 @@ pub struct MediaRenditions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent LL-HLS capability flags from the playlist
 pub struct LlHlsInfo {
     pub is_ll_hls: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1569,6 +1579,7 @@ pub struct Tr101290Report {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent SEI findings
 pub struct SeiProbeResult {
     pub cea608_present: bool,
     pub cea708_present: bool,

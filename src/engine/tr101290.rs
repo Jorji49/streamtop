@@ -6,6 +6,10 @@
 //! and PTS state restarts at every window. Repetition checks for PAT and PMT
 //! use the stream clock (PCR) inside the window, not wall-clock time.
 
+// PCR samples and timeouts are converted to f64 for jitter statistics.
+// Test packet builders split a 33-bit PCR base into bytes on purpose.
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::models::{ContainerKind, Tr101290Check, Tr101290Report};
@@ -375,7 +379,7 @@ fn ticks_ms(a: u64, b: u64) -> f64 {
 }
 
 /// Next offset that starts a run of two sync bytes 188 apart (or the last packet).
-fn resync(bytes: &[u8], from: usize) -> usize {
+const fn resync(bytes: &[u8], from: usize) -> usize {
     let mut o = from;
     while o + TS_PACKET_SIZE <= bytes.len() {
         if bytes[o] == SYNC_BYTE
@@ -414,7 +418,7 @@ fn looks_like_ts(bytes: &[u8]) -> bool {
     })
 }
 
-fn packet_pid(pkt: &[u8]) -> u16 {
+const fn packet_pid(pkt: &[u8]) -> u16 {
     u16::from_be_bytes([pkt[1] & 0x1f, pkt[2]])
 }
 

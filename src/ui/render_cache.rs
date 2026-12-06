@@ -1,5 +1,8 @@
 //! Pre-built Ratatui widgets; rebuilt on `StreamEvent`, not on draw ticks.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
@@ -47,7 +50,7 @@ fn status_badge(app: &App) -> (&'static str, Color, Color) {
     }
 }
 
-fn health_colors(score: u8) -> (Color, Color) {
+const fn health_colors(score: u8) -> (Color, Color) {
     if score >= 90 {
         (Color::Black, Color::LightGreen)
     } else if score >= 70 {
@@ -109,7 +112,7 @@ impl Default for UiRenderCache {
 }
 
 impl UiRenderCache {
-    pub fn mark_dirty(&mut self) {
+    pub const fn mark_dirty(&mut self) {
         self.dirty = true;
     }
 
@@ -120,7 +123,7 @@ impl UiRenderCache {
         self.rebuild(app, url_width);
     }
 
-    pub fn is_dirty(&self) -> bool {
+    pub const fn is_dirty(&self) -> bool {
         self.dirty
     }
 
@@ -133,6 +136,7 @@ impl UiRenderCache {
         app.render_cache = cache;
     }
 
+    #[allow(clippy::too_many_lines)] // rebuilds every cached line in one pass
     pub fn rebuild(&mut self, app: &App, url_width: usize) {
         self.dirty = false;
         let (latency_text, latency_color) = latency_display(app.latency);

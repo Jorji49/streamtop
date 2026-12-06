@@ -1,5 +1,14 @@
 //! Playlist / CDN / ABR / ad-tag / LL-HLS checks.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// The health score is clamped to 0..=100 before the cast to u8.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::time::Instant;
 
 use crate::models::{
@@ -22,6 +31,7 @@ pub struct SpecLinter {
 }
 
 #[derive(Debug, Default, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent health flags
 struct HealthFlags {
     rfc_violation: bool,
     origin_stall: bool,
@@ -82,7 +92,7 @@ impl SpecLinter {
     ) -> Option<u64> {
         let refresh_ms = self
             .last_refresh_at
-            .map(|t| now.duration_since(t).as_millis() as u64);
+            .map(|t| crate::engine::num::millis(now.duration_since(t)));
 
         if let Some(prev) = self.last_refresh_at {
             if target_duration > 0 {
@@ -234,7 +244,7 @@ impl SpecLinter {
             return;
         }
         if let (Some(target), Some(last)) = (ll.part_target_secs, ll.last_part_duration_secs) {
-            let slack = TARGET_DURATION_SLACK_SECS as f64;
+            let slack = f64::from(TARGET_DURATION_SLACK_SECS);
             if last > target + slack {
                 self.push(
                     DiagCategory::LlHls,
@@ -449,7 +459,7 @@ pub fn analyze_abr_ladder(variants: &[AbrVariant]) -> AbrHealth {
 /// Flag master-playlist variant misalignment (audio missing, bandwidth vs resolution).
 ///
 /// `separate_audio`: the manifest declares audio outside the video variants
-/// (HLS `EXT-X-MEDIA TYPE=AUDIO`, DASH audio AdaptationSet).
+/// (HLS `EXT-X-MEDIA TYPE=AUDIO`, DASH audio `AdaptationSet`).
 pub fn lint_variant_alignment(
     variants: &[AbrVariant],
     separate_audio: bool,
@@ -537,6 +547,7 @@ pub fn extract_ad_signals_near_live_edge(
     extract_ad_signals_from_lines(lines[start_line..].iter().copied(), now)
 }
 
+#[allow(clippy::too_many_lines)] // one branch per ad tag dialect
 fn extract_ad_signals_from_lines<'a, I>(
     lines: I,
     now: chrono::DateTime<chrono::Utc>,
@@ -834,7 +845,7 @@ pub fn inspect_container(bytes: &[u8]) -> ContainerKind {
     ContainerKind::Unknown
 }
 
-/// Parse `#EXT-X-KEY` for DRM / encryption badges (AES-128, Sample-AES, Widevine, FairPlay).
+/// Parse `#EXT-X-KEY` for DRM / encryption badges (AES-128, Sample-AES, Widevine, `FairPlay`).
 pub fn scan_drm_keys(raw: &str) -> crate::models::DrmInfo {
     use crate::models::DrmInfo;
     let mut info = DrmInfo::default();

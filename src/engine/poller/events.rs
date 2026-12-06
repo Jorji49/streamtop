@@ -148,6 +148,7 @@ impl ManifestPoller {
         header_pairs(headers)
     }
 
+    #[allow(clippy::too_many_arguments)] // each argument is one field of the recorded exchange
     pub(super) fn note_exchange(
         &self,
         kind: ExchangeKind,

@@ -176,7 +176,7 @@ fn scrub_relative_queries(text: &str) -> String {
     out
 }
 
-fn is_token_boundary(ch: char) -> bool {
+const fn is_token_boundary(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '(' | ')' | ',')
 }
 

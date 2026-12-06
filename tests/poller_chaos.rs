@@ -236,7 +236,7 @@ async fn dash_live_probes_a_segment() {
     let server = MockStreamServer::start_with(MockScenario::DashLive).await;
     let events = run(&server, "/live.mpd", 1500).await;
     assert!(logs(&events).iter().any(|m| m == "Protocol: DASH"));
-    assert!(!segments(&events).is_empty());
+    assert_ne!(segments(&events), [] as [u64; 0]);
     assert!(has_status(&events, StreamStatusKind::Live));
 }
 

@@ -1,5 +1,8 @@
 //! Cross-segment GOP interval and cadence tracking from keyframe PTS samples.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
 use std::collections::VecDeque;
 
 use crate::models::WireProbeInfo;

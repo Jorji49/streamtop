@@ -1,3 +1,13 @@
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Playlist sizes and sequence offsets fit their target types; signed sequence deltas use i64.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -47,6 +57,7 @@ pub(super) struct LlHlsProbeStats {
 }
 
 impl ManifestPoller {
+    #[allow(clippy::too_many_lines)] // the poll loop owns all per-stream state
     pub(super) async fn run_hls_loop(self) {
         let mut media_url = self.source_url.clone();
         let mut last_seen_seq: Option<u64> = None;
@@ -160,6 +171,7 @@ impl ManifestPoller {
             sleep(wait).await;
         }
     }
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one playlist refresh; the loop state it updates is passed in
     pub(super) async fn poll_once(
         &self,
         media_url: &mut Url,
@@ -395,6 +407,7 @@ impl ManifestPoller {
         }
         drm
     }
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one media playlist refresh; the loop state it updates is passed in
     pub(super) async fn handle_media(
         &self,
         media: &m3u8_rs::MediaPlaylist,
@@ -785,7 +798,7 @@ impl ManifestPoller {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.wrap_err("LL-HLS part stream read error")?;
             if ttfb_ms.is_none() {
-                ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
             }
             if buf.len().saturating_add(chunk.len()) > max_read {
                 break;

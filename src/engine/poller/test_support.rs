@@ -156,7 +156,7 @@ pub(super) fn rules(events: &[StreamEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match e {
-            StreamEvent::Finding(f) => Some(f.rule.to_string()),
+            StreamEvent::Finding(f) => Some(f.rule.clone()),
             _ => None,
         })
         .collect()

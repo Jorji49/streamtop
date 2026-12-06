@@ -34,6 +34,7 @@ fn datasource_variable() -> Value {
 }
 
 /// Dashboard JSON (Grafana import format: `{ "dashboard": { ... } }`).
+#[allow(clippy::too_many_lines)] // static dashboard definition
 pub fn grafana_dashboard_json() -> Value {
     // 24-column grid: health gauges -> latency/G2G -> buffer -> CDN -> errors/ops
     let panels = vec![
@@ -306,6 +307,7 @@ fn rebuffer_gauge_panel(id: u32, grid: [f64; 4]) -> Value {
     )
 }
 
+#[allow(clippy::too_many_arguments)] // each argument is one Grafana panel field
 fn gauge_panel(
     id: u32,
     title: &str,

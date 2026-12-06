@@ -1,5 +1,8 @@
 //! ISO-BMFF `pssh` (Protection System Specific Header) parsing.
 
+// PSSH box fields are fixed-width; KID counts and box sizes the probe builds are small.
+#![allow(clippy::cast_possible_truncation)]
+
 use crate::models::{PsshEntry, PsshProbeInfo};
 
 pub const WIDEVINE_SYSTEM_ID: &str = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";

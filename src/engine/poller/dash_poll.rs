@@ -1,3 +1,11 @@
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Millisecond targets are converted to i64 to compare with signed drift.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{eyre, Result};
@@ -122,7 +130,7 @@ impl ManifestPoller {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one MPD refresh: parse, diagnostics and segment probe
     pub(super) async fn poll_dash_once(
         &self,
         linter: &mut SpecLinter,
@@ -240,7 +248,7 @@ impl ManifestPoller {
         let window_segments = if window_secs > 0.0 && seg_hint > 0.0 {
             (window_secs / f64::from(seg_hint))
                 .round()
-                .clamp(0.0, u32::MAX as f64) as u32
+                .clamp(0.0, f64::from(u32::MAX)) as u32
         } else {
             0
         };
@@ -547,9 +555,10 @@ mod tests {
             paths.iter().filter(|p| *p == "/live.mpd").count() >= 2,
             "{paths:?}"
         );
-        assert!(paths
-            .iter()
-            .any(|p| p.starts_with("/v_") && p.ends_with(".m4s")));
+        assert!(paths.iter().any(|p| p.starts_with("/v_")
+            && std::path::Path::new(p)
+                .extension()
+                .is_some_and(|e| e == "m4s")));
     }
 
     #[tokio::test]

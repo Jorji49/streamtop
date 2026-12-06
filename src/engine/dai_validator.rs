@@ -1,5 +1,8 @@
 //! Cross-layer DAI validation: manifest cues vs wire SCTE-35.
 
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+#![allow(clippy::cast_possible_truncation)]
+
 use crate::engine::scte35::parse_scte35_bytes;
 use crate::models::{AdBreakInfo, AdMarkerMismatch, InbandAdEvent, WireProbeInfo};
 

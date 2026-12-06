@@ -140,11 +140,12 @@ fn default_metrics_bind() -> String {
     "127.0.0.1".into()
 }
 
-fn default_metrics_port() -> u16 {
+const fn default_metrics_port() -> u16 {
     9184
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent per-stream switches read from TOML
 pub struct AgentStreamConfig {
     pub id: String,
     pub url: String,
@@ -166,7 +167,7 @@ pub struct AgentStreamConfig {
     pub probe_sei: bool,
 }
 
-fn default_probe_headers() -> bool {
+const fn default_probe_headers() -> bool {
     true
 }
 

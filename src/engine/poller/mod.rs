@@ -146,6 +146,7 @@ impl ManifestPoller {
         }
         Ok(StreamProtocol::Hls)
     }
+    #[allow(clippy::too_many_lines)] // one license or key probe with each of its failure paths
     pub(super) async fn probe_drm_license(
         &self,
         drm: &mut crate::models::DrmInfo,
@@ -210,7 +211,7 @@ impl ManifestPoller {
             .await
             {
                 Ok(status) => {
-                    drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                    drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                     drm.license_http_status = Some(status);
                     self.emit_log(
                         LogLevel::Info,
@@ -224,7 +225,7 @@ impl ManifestPoller {
                     );
                 }
                 Err(err) => {
-                    drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                    drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                     drm.license_error = Some(crate::engine::redact::redact_text(&err.to_string()));
                     self.emit_log(
                         LogLevel::Warn,
@@ -251,7 +252,8 @@ impl ManifestPoller {
         .await
         {
             Ok((status, ttfb_ms)) => {
-                drm.license_ttfb_ms = Some(ttfb_ms.max(started.elapsed().as_millis() as u64));
+                drm.license_ttfb_ms =
+                    Some(ttfb_ms.max(crate::engine::num::millis(started.elapsed())));
                 drm.license_http_status = Some(status);
                 self.emit_log(
                     LogLevel::Info,
@@ -265,7 +267,7 @@ impl ManifestPoller {
                 );
             }
             Err(err) => {
-                drm.license_ttfb_ms = Some(started.elapsed().as_millis() as u64);
+                drm.license_ttfb_ms = Some(crate::engine::num::millis(started.elapsed()));
                 drm.license_error = Some(crate::engine::redact::redact_text(&err.to_string()));
                 self.emit_log(
                     LogLevel::Warn,

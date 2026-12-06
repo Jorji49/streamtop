@@ -109,7 +109,7 @@ fn scte35_bad_crc_warns_and_exits_one() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("CRC_32 mismatch"), "{}", stderr(&out));
     // The decode is still printed so the section can be inspected.
-    assert!(!stdout(&out).is_empty());
+    assert_ne!(stdout(&out), "");
 }
 
 #[test]

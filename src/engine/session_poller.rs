@@ -13,7 +13,7 @@ pub fn parse_doh_provider(session: &SessionOpts) -> Result<Option<DohProvider>> 
     }
 }
 
-/// Attach session DoH, OTLP export, and evidence capture.
+/// Attach session `DoH`, OTLP export, and evidence capture.
 pub fn apply_session_doh(poller: ManifestPoller, session: &SessionOpts) -> Result<ManifestPoller> {
     let poller = if let Some(provider) = parse_doh_provider(session)? {
         poller.with_doh_provider(Some(provider))

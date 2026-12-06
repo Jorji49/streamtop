@@ -1,3 +1,6 @@
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{eyre, Result, WrapErr};
@@ -93,7 +96,7 @@ impl ManifestPoller {
                 .wrap_err_with(|| format!("GET failed: {}", redact_url(url)))
         })
         .await?;
-        let ttfb_ms = started.elapsed().as_millis() as u64;
+        let ttfb_ms = crate::engine::num::millis(started.elapsed());
         let status = response.status();
         let headers = self.capture_headers(response.headers());
         let code = status.as_u16();
@@ -118,7 +121,7 @@ impl ManifestPoller {
         let body = read_response_bytes_limited(response, MAX_MANIFEST_BYTES)
             .await
             .wrap_err("failed to read body")?;
-        let download_ms = started.elapsed().as_millis() as u64;
+        let download_ms = crate::engine::num::millis(started.elapsed());
         self.note_exchange(
             ExchangeKind::Manifest,
             url,

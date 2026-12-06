@@ -4,6 +4,10 @@
 //! selection. Enter opens the existing single-stream dashboard; leaving that dashboard returns
 //! to the grid. An 80x24 terminal shows a small page and scrolls instead of shrinking every tile.
 
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// Grid slots are bounded by the number of streams on screen, which fits u16.
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
 use std::io::Stdout;
 use std::time::Duration;
 
@@ -818,7 +822,7 @@ fn tile_rect(area: Rect, cols: usize, rows: usize, slot: usize) -> Rect {
     }
 }
 
-fn status_color(tile: &TileState) -> Color {
+const fn status_color(tile: &TileState) -> Color {
     match tile.status.kind {
         StreamStatusKind::Live => Color::Green,
         StreamStatusKind::Vod => Color::Cyan,

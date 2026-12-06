@@ -1,5 +1,15 @@
 //! DASH MPD parsing.
 
+// MPD durations, timescales and segment indexes are converted between integer ticks and f64 seconds; values come from the manifest and are far below 2^52.
+// Rounded float milliseconds and seconds are converted back to integers; `as` saturates and the values are small and non-negative where unsigned.
+// Period counts fit u32; signed differences of millisecond values use i64.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -37,7 +47,7 @@ pub struct DashSummary {
     pub drm: DrmInfo,
     pub ll_dash: LlDashInfo,
     /// Newest available media segment of the probed Representation, for
-    /// dynamic MPDs that use a SegmentTemplate.
+    /// dynamic MPDs that use a `SegmentTemplate`.
     pub live_edge: Option<DashLiveEdge>,
 }
 
@@ -86,6 +96,7 @@ pub fn parse_dash_mpd(xml: &str, base: &Url) -> Result<DashSummary> {
     parse_dash_mpd_at(xml, base, chrono::Utc::now().timestamp_millis())
 }
 
+#[allow(clippy::too_many_lines)] // one walk over the MPD fills every summary field
 fn parse_dash_mpd_at(xml: &str, base: &Url, now_unix_ms: i64) -> Result<DashSummary> {
     let mpd = parse(xml).map_err(|e| eyre!("DASH MPD parse error: {e}"))?;
 
@@ -385,7 +396,7 @@ pub fn classify_content_protection(scheme: &str) -> Option<DrmInfo> {
     })
 }
 
-fn duration_secs(d: &Duration) -> f64 {
+const fn duration_secs(d: &Duration) -> f64 {
     d.as_secs_f64()
 }
 
@@ -550,7 +561,7 @@ fn live_edge_segment(
     })
 }
 
-/// Replace `$Name$` and `$Name%0Nd$` in a SegmentTemplate string.
+/// Replace `$Name$` and `$Name%0Nd$` in a `SegmentTemplate` string.
 fn substitute_template_var(tmpl: &str, name: &str, value: u64) -> String {
     let mut out = String::with_capacity(tmpl.len());
     let mut rest = tmpl;
@@ -764,8 +775,8 @@ fn iso8601_duration_to_ms(s: &str) -> Option<u64> {
     Some((secs * 1000.0).round() as u64)
 }
 
-/// Compare measured segment latency against ServiceDescription target.
-pub fn ll_dash_production_drift(target_ms: u64, measured_ms: u64) -> i64 {
+/// Compare measured segment latency against `ServiceDescription` target.
+pub const fn ll_dash_production_drift(target_ms: u64, measured_ms: u64) -> i64 {
     measured_ms as i64 - target_ms as i64
 }
 

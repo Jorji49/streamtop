@@ -1,3 +1,7 @@
+// u64 millisecond, tick and byte counts are converted to f64 for display, ratios and averages; they stay far below 2^52.
+// The warning line count is bounded by the panel height, which fits u16.
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -120,6 +124,7 @@ fn draw_segment_panel(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(&app.render_cache.segment, area);
 }
 
+#[allow(clippy::too_many_lines)] // draws the ABR panel in one pass
 fn draw_abr_panel(frame: &mut Frame, app: &App, area: Rect) {
     let has_profiles = !app.variants.is_empty();
     if !has_profiles {
@@ -397,7 +402,7 @@ fn log_block_title(app: &App) -> String {
     }
 }
 
-fn category_style(cat: DiagCategory, level: LogLevel) -> (&'static str, Color) {
+const fn category_style(cat: DiagCategory, level: LogLevel) -> (&'static str, Color) {
     match cat {
         DiagCategory::Info => match level {
             LogLevel::Error => ("ERR", Color::Red),

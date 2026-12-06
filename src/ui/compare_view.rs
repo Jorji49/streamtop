@@ -1,5 +1,8 @@
 //! Split-screen dual-stream compare TUI (`--compare URL1 URL2`).
 
+// Millisecond values are converted to i64 and f64 for signed differences shown in the panes.
+#![allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
@@ -202,6 +205,7 @@ impl PaneState {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent UI toggles
 pub struct CompareApp {
     left: PaneState,
     right: PaneState,
@@ -222,6 +226,7 @@ pub struct CompareApp {
 }
 
 impl CompareApp {
+    #[allow(clippy::too_many_lines)] // the compare loop owns both pollers and the terminal
     pub async fn run(url1: String, url2: String, session: SessionOpts) -> Result<()> {
         let (l_tx, l_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
         let (r_tx, r_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
@@ -336,14 +341,14 @@ impl CompareApp {
         Ok(())
     }
 
-    fn focused_mut(&mut self) -> &mut PaneState {
+    const fn focused_mut(&mut self) -> &mut PaneState {
         match self.focus {
             FocusPane::Left => &mut self.left,
             FocusPane::Right => &mut self.right,
         }
     }
 
-    fn focused(&self) -> &PaneState {
+    const fn focused(&self) -> &PaneState {
         match self.focus {
             FocusPane::Left => &self.left,
             FocusPane::Right => &self.right,
@@ -558,14 +563,14 @@ fn diff_line(left: &PaneState, right: &PaneState, paused: bool) -> String {
     } else {
         format!(
             "  |  Δ AdMismatch: {}",
-            right.ad_mismatch_total as i64 - left.ad_mismatch_total as i64
+            i64::from(right.ad_mismatch_total) - i64::from(left.ad_mismatch_total)
         )
     };
     format!("{seq}  |  {lat}  |  {br}  |  {cache}{ad}{pause}")
 }
 
 #[allow(clippy::fn_params_excessive_bools)]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // draws one pane top to bottom
 fn draw_pane(
     frame: &mut Frame,
     pane: &PaneState,
@@ -741,7 +746,7 @@ fn draw_pane(
     );
 }
 
-fn status_tag(s: &StreamStatus) -> &'static str {
+const fn status_tag(s: &StreamStatus) -> &'static str {
     s.kind.label()
 }
 
