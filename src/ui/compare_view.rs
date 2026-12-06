@@ -393,10 +393,7 @@ impl CompareApp {
             }
             KeyCode::Char('c' | 'C') => {
                 let cmd = build_curl(&self.focused().export_capture(&self.session));
-                if matches!(
-                    arboard::Clipboard::new().and_then(|mut cb| cb.set_text(cmd.clone())),
-                    Ok(())
-                ) {
+                if crate::ui::copy_to_clipboard(&cmd).is_ok() {
                     self.toast = Some((
                         "curl copied (redacted)".into(),
                         Instant::now() + Duration::from_secs(TOAST_SECS),

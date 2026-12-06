@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use color_eyre::eyre::{eyre, Result};
-use dash_mpd::{
+use dash_mpd_core::{
     is_audio_adaptation, is_video_adaptation, parse, AdaptationSet, Period, Representation,
 };
 use url::Url;
@@ -322,7 +322,7 @@ fn parse_period(period: &Period, root: &Url, clock: Option<LiveClock>) -> Period
     }
 }
 
-fn merge_drm(into: &mut DrmInfo, protections: &[dash_mpd::ContentProtection]) {
+fn merge_drm(into: &mut DrmInfo, protections: &[dash_mpd_core::ContentProtection]) {
     for cp in protections {
         let la = cp
             .laurl
@@ -769,7 +769,7 @@ pub fn ll_dash_production_drift(target_ms: u64, measured_ms: u64) -> i64 {
     measured_ms as i64 - target_ms as i64
 }
 
-fn extract_cenc_pssh(cp: &dash_mpd::ContentProtection) -> Option<String> {
+fn extract_cenc_pssh(cp: &dash_mpd_core::ContentProtection) -> Option<String> {
     cp.cenc_pssh
         .iter()
         .find_map(|p| p.content.clone().filter(|s| !s.trim().is_empty()))

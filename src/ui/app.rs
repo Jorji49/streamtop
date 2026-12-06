@@ -582,7 +582,7 @@ impl App {
 
     fn copy_curl_to_clipboard(&mut self) {
         let cmd = self.build_curl_command();
-        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(cmd.clone())) {
+        match crate::ui::copy_to_clipboard(&cmd) {
             Ok(()) => {
                 self.toast = Some((
                     "[Copied cURL to clipboard!]".into(),
