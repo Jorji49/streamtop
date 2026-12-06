@@ -489,3 +489,102 @@ fn plausible_wall_clock_ms(ms: i64) -> bool {
     let now = chrono::Utc::now().timestamp_millis();
     (now - ms).abs() <= 3_600_000
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::super::test_support::{logs, poller, run_for, spawn_server, Canned};
+    use super::plausible_wall_clock_ms;
+    use crate::models::{StreamEvent, StreamStatusKind};
+
+    const LIVE_MPD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT2S"
+     minBufferTime="PT2S" availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT1H">
+  <Period id="p0" start="PT0S">
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v1" bandwidth="2000000" width="1280" height="720" codecs="avc1.4d401f">
+        <SegmentTemplate timescale="90000" duration="180000" media="v_$Number$.m4s" initialization="init.mp4" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+
+    /// `ftyp` + empty `moof`, enough for the probe to call it fMP4.
+    fn fmp4_bytes() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&[0, 0, 0, 16]);
+        b.extend_from_slice(b"ftypiso6");
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 8]);
+        b.extend_from_slice(b"moof");
+        b
+    }
+
+    #[test]
+    fn wall_clock_plausibility() {
+        let now = chrono::Utc::now().timestamp_millis();
+        assert!(plausible_wall_clock_ms(now));
+        assert!(plausible_wall_clock_ms(now - 59 * 60 * 1000));
+        assert!(!plausible_wall_clock_ms(now - 2 * 3_600_000));
+        assert!(!plausible_wall_clock_ms(0));
+    }
+
+    #[tokio::test]
+    async fn live_mpd_is_polled_and_a_segment_probed() {
+        let routes = HashMap::from([
+            ("/live.mpd", Canned::ok(LIVE_MPD, "application/dash+xml")),
+            ("*", Canned::ok(fmp4_bytes(), "video/mp4")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(logs(&events).iter().any(|m| m == "Protocol: DASH"));
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Segment(_))));
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert!(
+            paths.iter().filter(|p| *p == "/live.mpd").count() >= 2,
+            "{paths:?}"
+        );
+        assert!(paths
+            .iter()
+            .any(|p| p.starts_with("/v_") && p.ends_with(".m4s")));
+    }
+
+    #[tokio::test]
+    async fn missing_dash_segments_degrade_the_stream() {
+        let routes = HashMap::from([("/live.mpd", Canned::ok(LIVE_MPD, "application/dash+xml"))]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Status(s) if s.kind == StreamStatusKind::Degraded && s.message.contains("404")
+        )));
+    }
+
+    #[tokio::test]
+    async fn broken_mpd_is_reported_and_polling_continues() {
+        let routes = HashMap::from([(
+            "/live.mpd",
+            Canned::ok("<MPD type=\"dynamic\"><Period>", "application/dash+xml"),
+        )]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/live.mpd"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Error(_))));
+        let polls = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == "/live.mpd")
+            .count();
+        assert!(
+            polls >= 2,
+            "poller stopped after a parse error ({polls} polls)"
+        );
+    }
+}

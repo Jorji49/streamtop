@@ -939,3 +939,114 @@ pub(super) fn parse_cdn_headers_http(headers: &http::HeaderMap) -> CdnEdgeInfo {
     }
     parse_cdn_headers(&map)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::super::test_support::{poller, spawn_server, ts_packet, Canned};
+    use super::{local_cdn, parse_cdn_headers_http, probe_slice, read_local_segment};
+    use crate::models::{ContainerKind, WireProbeInfo, DEEP_WIRE_PROBE_BYTES};
+
+    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("streamtop-segtest-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).expect("write temp segment");
+        path
+    }
+
+    #[test]
+    fn probe_slice_is_capped_at_the_probe_size() {
+        let cap = usize::try_from(DEEP_WIRE_PROBE_BYTES).unwrap();
+        assert_eq!(probe_slice(&[1, 2, 3]), [1, 2, 3]);
+        assert_eq!(probe_slice(&vec![0u8; cap + 500]).len(), cap);
+        assert!(probe_slice(&[]).is_empty());
+    }
+
+    #[test]
+    fn cdn_headers_are_classified() {
+        let mut h = http::HeaderMap::new();
+        h.insert("cf-ray", http::HeaderValue::from_static("8a1b2c3d4e-AMS"));
+        h.insert("cf-cache-status", http::HeaderValue::from_static("HIT"));
+        let info = parse_cdn_headers_http(&h);
+        assert_eq!(info.provider.as_deref(), Some("Cloudflare"));
+        assert_eq!(info.cf_ray.as_deref(), Some("8a1b2c3d4e-AMS"));
+        let none = parse_cdn_headers_http(&http::HeaderMap::new());
+        assert!(none.cf_ray.is_none());
+    }
+
+    #[test]
+    fn local_segments_report_the_filesystem_as_their_edge() {
+        let cdn = local_cdn();
+        assert_eq!(cdn.provider.as_deref(), Some("Local"));
+        assert_eq!(cdn.served_by.as_deref(), Some("filesystem"));
+    }
+
+    #[test]
+    fn empty_wire_pssh_leaves_drm_alone() {
+        let mut drm = crate::models::DrmInfo::default();
+        super::ManifestPoller::merge_wire_pssh(&mut drm, &WireProbeInfo::default());
+        assert!(drm.pssh.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_segment_probe_reads_only_the_head() {
+        let body = ts_packet().repeat(400); // 75,200 bytes, more than one probe
+        let path = temp_file("probe.ts", &body);
+        let probe = read_local_segment(&path, true).await.expect("probe");
+        assert_eq!(probe.size_bytes, body.len() as u64);
+        assert!(probe.transferred_bytes <= DEEP_WIRE_PROBE_BYTES + 1);
+        assert!(probe.probed);
+        assert_eq!(probe.http_status, 206);
+        assert_eq!(probe.container, ContainerKind::Ts);
+
+        let full = read_local_segment(&path, false).await.expect("full");
+        assert_eq!(full.transferred_bytes, body.len() as u64);
+        assert_eq!(full.http_status, 200);
+        assert!(!full.probed);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn missing_local_segment_is_an_error() {
+        let path = std::env::temp_dir().join("streamtop-segtest-does-not-exist.ts");
+        assert!(read_local_segment(&path, true).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn http_probe_uses_a_range_request() {
+        let mut seg = Canned::ok(ts_packet().repeat(400), "video/mp2t");
+        seg.headers = vec![("cf-ray", "1234-FRA"), ("cf-cache-status", "MISS")];
+        let routes = HashMap::from([("/s.ts", seg), ("/gone.ts", Canned::status(404))]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, _rx) = poller(&format!("http://{addr}/index.m3u8"), true);
+
+        let fetch = p
+            .probe_segment(&format!("http://{addr}/s.ts"))
+            .await
+            .expect("probe");
+        assert_eq!(fetch.http_status, 206);
+        assert!(fetch.probed);
+        assert_eq!(fetch.size_bytes, 75_200);
+        assert!(fetch.transferred_bytes <= DEEP_WIRE_PROBE_BYTES + 1);
+        assert_eq!(fetch.container, ContainerKind::Ts);
+        assert_eq!(fetch.cdn.cf_ray.as_deref(), Some("1234-FRA"));
+
+        let full = p
+            .download_segment(&format!("http://{addr}/s.ts"))
+            .await
+            .expect("download");
+        assert_eq!(full.http_status, 200);
+        assert_eq!(full.transferred_bytes, 75_200);
+
+        assert!(p
+            .probe_segment(&format!("http://{addr}/gone.ts"))
+            .await
+            .is_err());
+        assert!(p
+            .download_segment(&format!("http://{addr}/gone.ts"))
+            .await
+            .is_err());
+        srv.abort();
+    }
+}

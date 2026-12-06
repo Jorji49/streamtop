@@ -29,6 +29,8 @@ mod events;
 mod hls_poll;
 mod http;
 mod segment_fetch;
+#[cfg(test)]
+mod test_support;
 
 pub use hls_poll::collect_variants;
 pub use http::{

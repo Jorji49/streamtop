@@ -174,6 +174,27 @@ pub fn minimal_ts_packet(seq: u64) -> Vec<u8> {
     ts_packet(0x0101, (seq % 16) as u8, &[0xFF; 8], false).to_vec()
 }
 
+/// AES-128 key the mock serves at `key.bin`.
+pub const AES_KEY: [u8; 16] = [0u8; 16];
+/// IV the mock AES-128 playlist declares.
+pub const AES_IV: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// One TS packet encrypted with AES-128-CBC and PKCS7 padding, as an
+/// `EXT-X-KEY:METHOD=AES-128` segment.
+pub fn aes128_ts_segment(seq: u64) -> Vec<u8> {
+    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    type Enc = cbc::Encryptor<aes::Aes128>;
+    let plain = minimal_ts_packet(seq);
+    let mut buf = vec![0u8; plain.len() + 16];
+    buf[..plain.len()].copy_from_slice(&plain);
+    let len = Enc::new((&AES_KEY).into(), (&AES_IV).into())
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len())
+        .expect("pad")
+        .len();
+    buf.truncate(len);
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

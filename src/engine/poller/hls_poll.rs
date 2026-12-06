@@ -350,7 +350,11 @@ impl ManifestPoller {
     ) -> crate::models::DrmInfo {
         let mut drm = scan_drm_keys(text);
         if let Ok(mut slot) = self.last_drm.lock() {
-            *slot = drm.clone();
+            // The AES-128 segment probe fetches the key from this copy, so a
+            // relative EXT-X-KEY URI must be resolved against the playlist.
+            let mut stored = drm.clone();
+            stored.key_uri = absolute_key_uri(playlist_url, drm.key_uri.as_deref());
+            *slot = stored;
         }
         let rends = scan_media_renditions(text);
         if *announced {
@@ -800,6 +804,13 @@ impl ManifestPoller {
     }
 }
 
+/// Resolve an `EXT-X-KEY` URI against the playlist URL. Absolute URIs and
+/// URIs that do not resolve are returned unchanged.
+fn absolute_key_uri(playlist_url: &Url, uri: Option<&str>) -> Option<String> {
+    let uri = uri?;
+    Some(resolve_url(playlist_url, uri).map_or_else(|_| uri.to_string(), |u| u.to_string()))
+}
+
 pub fn collect_variants(variants: &[VariantStream], base: &Url) -> Vec<AbrVariant> {
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -832,4 +843,237 @@ pub fn collect_variants(variants: &[VariantStream], base: &Url) -> Vec<AbrVarian
 
     out.sort_by_key(|a| std::cmp::Reverse(a.bandwidth));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use m3u8_rs::{Resolution, VariantStream};
+    use url::Url;
+
+    use super::super::test_support::{
+        logs, poller, rules, run_for, spawn_server, ts_packet, Canned,
+    };
+    use super::{absolute_key_uri, collect_variants};
+    use crate::models::{StreamEvent, StreamStatusKind};
+
+    const HLS: &str = "application/vnd.apple.mpegurl";
+
+    fn variant(uri: &str, bandwidth: u64, iframe: bool) -> VariantStream {
+        VariantStream {
+            is_i_frame: iframe,
+            uri: uri.into(),
+            bandwidth,
+            resolution: Some(Resolution {
+                width: 1280,
+                height: 720,
+            }),
+            ..VariantStream::default()
+        }
+    }
+
+    #[test]
+    fn key_uri_resolves_against_the_playlist() {
+        let base = Url::parse("https://cdn.example/live/720/index.m3u8").unwrap();
+        assert_eq!(
+            absolute_key_uri(&base, Some("key.bin")).as_deref(),
+            Some("https://cdn.example/live/720/key.bin")
+        );
+        assert_eq!(
+            absolute_key_uri(&base, Some("../keys/k1")).as_deref(),
+            Some("https://cdn.example/live/keys/k1")
+        );
+        assert_eq!(
+            absolute_key_uri(&base, Some("https://keys.example/k")).as_deref(),
+            Some("https://keys.example/k")
+        );
+        assert_eq!(
+            absolute_key_uri(&base, Some("skd://asset-1")).as_deref(),
+            Some("skd://asset-1")
+        );
+        assert_eq!(absolute_key_uri(&base, None), None);
+    }
+
+    #[test]
+    fn variants_resolve_dedupe_and_sort_by_bandwidth() {
+        let base = Url::parse("https://cdn.example/live/master.m3u8").unwrap();
+        let out = collect_variants(
+            &[
+                variant("low.m3u8", 800_000, false),
+                variant("high.m3u8", 4_000_000, false),
+                variant("iframe.m3u8", 100_000, true),
+                variant("", 1_000, false),
+                variant("low.m3u8", 800_000, false),
+            ],
+            &base,
+        );
+        let uris: Vec<_> = out.iter().map(|v| v.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            [
+                "https://cdn.example/live/high.m3u8",
+                "https://cdn.example/live/low.m3u8"
+            ]
+        );
+        assert_eq!(out[0].resolution.as_deref(), Some("1280x720"));
+        assert!(out.iter().all(|v| !v.selected && !v.from_wire));
+    }
+
+    #[tokio::test]
+    async fn drm_announcement_stores_an_absolute_key_uri() {
+        let (p, mut rx) = poller("https://cdn.example/live/index.m3u8", true);
+        let playlist = Url::parse("https://cdn.example/live/index.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/k.bin\"\n#EXTINF:2,\ns.ts\n";
+        let mut announced = false;
+        let drm = p
+            .announce_drm_and_renditions(text, &playlist, &mut announced)
+            .await;
+        assert!(drm.present);
+        assert!(announced);
+        let stored = p.last_drm.lock().unwrap().clone();
+        assert_eq!(
+            stored.key_uri.as_deref(),
+            Some("https://cdn.example/live/keys/k.bin")
+        );
+        let events = super::super::test_support::drain(&mut rx);
+        assert!(logs(&events).iter().any(|m| m.contains("AES-128")));
+        // A second call does not announce again.
+        let _ = p
+            .announce_drm_and_renditions(text, &playlist, &mut announced)
+            .await;
+        assert!(super::super::test_support::drain(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn media_playlist_segment_is_probed() {
+        let routes = HashMap::from([
+            (
+                "/index.m3u8",
+                Canned::ok(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:41\n#EXTINF:2.0,\nseg41.ts\n",
+                    HLS,
+                ),
+            ),
+            ("/seg41.ts", Canned::ok(ts_packet().repeat(4), "video/mp2t")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/index.m3u8"), true);
+        let events = run_for(p, rx, 1200).await;
+        srv.abort();
+        let seg = events.iter().find_map(|e| match e {
+            StreamEvent::Segment(s) => Some(s.clone()),
+            _ => None,
+        });
+        let seg = seg.expect("a Segment event");
+        assert_eq!(seg.media_sequence, 41);
+        assert!((seg.duration_secs - 2.0).abs() < f32::EPSILON);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Status(s) if s.kind == StreamStatusKind::Live && s.message == "Live"
+        )));
+        // The segment is fetched once even though the playlist is polled again.
+        let seg_hits = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == "/seg41.ts")
+            .count();
+        assert_eq!(seg_hits, 1);
+    }
+
+    #[tokio::test]
+    async fn master_playlist_selects_the_highest_variant() {
+        let routes = HashMap::from([
+            (
+                "/master.m3u8",
+                Canned::ok(
+                    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nhigh/index.m3u8\n",
+                    HLS,
+                ),
+            ),
+            (
+                "/high/index.m3u8",
+                Canned::ok(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2.0,\ns1.ts\n",
+                    HLS,
+                ),
+            ),
+            ("/high/s1.ts", Canned::ok(ts_packet(), "video/mp2t")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/master.m3u8"), true);
+        let events = run_for(p, rx, 1200).await;
+        srv.abort();
+        let variants = events.iter().find_map(|e| match e {
+            StreamEvent::Variants(v) if v.len() == 2 => Some(v.clone()),
+            _ => None,
+        });
+        let variants = variants.expect("Variants event with both renditions");
+        assert_eq!(variants[0].bandwidth, 3_000_000);
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).collect();
+        assert!(paths.iter().any(|p| p == "/high/index.m3u8"), "{paths:?}");
+        assert!(!paths.iter().any(|p| p == "/low/index.m3u8"), "{paths:?}");
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Segment(_))));
+    }
+
+    #[tokio::test]
+    async fn ll_hls_uses_blocking_reload_and_probes_parts() {
+        let media = "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.5\n#EXT-X-PART-INF:PART-TARGET=0.5\n#EXT-X-PART:DURATION=0.5,URI=\"p0.m4s\"\n#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"p1.m4s\"\n#EXTINF:2.0,\ns1.m4s\n";
+        let routes = HashMap::from([
+            ("/ll.m3u8", Canned::ok(media, HLS)),
+            ("*", Canned::ok(vec![0u8; 64], "video/mp4")),
+        ]);
+        let (addr, log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/ll.m3u8"), true);
+        let events = run_for(p, rx, 1500).await;
+        srv.abort();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::LlHlsPart(_))));
+        let blocking =
+            log.lock().unwrap().iter().any(|(p, q)| {
+                p == "/ll.m3u8" && q.as_deref().is_some_and(|q| q.contains("_HLS_msn="))
+            });
+        assert!(blocking, "expected a blocking playlist reload");
+    }
+
+    #[tokio::test]
+    async fn missing_media_playlist_reports_an_error() {
+        let routes = HashMap::from([("/gone.m3u8", Canned::status(404))]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/gone.m3u8"), true);
+        let events = run_for(p, rx, 800).await;
+        srv.abort();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::Error(m) if m.contains("404"))));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Status(s) if s.kind == StreamStatusKind::Error
+        )));
+    }
+
+    #[tokio::test]
+    async fn ended_playlist_does_not_report_an_origin_stall() {
+        let routes = HashMap::from([
+            (
+                "/vod.m3u8",
+                Canned::ok(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\ns0.ts\n#EXT-X-ENDLIST\n",
+                    HLS,
+                ),
+            ),
+            ("/s0.ts", Canned::ok(ts_packet(), "video/mp2t")),
+        ]);
+        let (addr, _log, srv) = spawn_server(routes).await;
+        let (p, rx) = poller(&format!("http://{addr}/vod.m3u8"), true);
+        let events = run_for(p, rx, 2500).await;
+        srv.abort();
+        assert!(
+            !rules(&events).iter().any(|r| r == "ORIGIN_STALL"),
+            "{:?}",
+            rules(&events)
+        );
+    }
 }
