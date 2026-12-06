@@ -28,7 +28,7 @@ streamtop "https://example.com/master.m3u8"
 streamtop ./channels.m3u
 
 # Several streams in one grid. Enter opens one stream.
-streamtop --grid URL1 URL2 URL3
+streamtop URL1 URL2 URL3
 ```
 
 ![streamtop grid of three local test streams](docs/src/grid-demo.gif)
@@ -39,23 +39,40 @@ More commands:
 
 ```bash
 # MPEG-TS TR 101 290 checks and SEI metadata
-streamtop "https://example.com/manifest.mpd" --tr101290 --probe-sei
+streamtop "https://example.com/manifest.mpd" -T --sei
 
 # Check every entry: table, JSON or CSV, a playlist of working ones, exit 1 on dead
-streamtop check ./channels.m3u --alive-out working.m3u --fail-on-dead
+streamtop c ./channels.m3u -a working.m3u -d
 
-# Decode one SCTE-35 cue (Base64, hex, or an HLS tag line)
-streamtop scte35 "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo="
+# Decode one SCTE-35 cue (Base64, hex, a file, or an HLS tag line)
+streamtop s "/DAvAAAAAAAA///wFAVIAACPf+/+c2nALv4AUsz1AAAAAAAKAAhDVUVJAAABNWLbowo="
 
 # Headless PASS/FAIL for CI (JSON or SARIF)
-streamtop <URL> --summary --summary-format json --timeout 10
+streamtop <URL> -s -f json -t 10
 
 # Prometheus /metrics on 127.0.0.1:9184
-streamtop <URL> --prometheus
+streamtop <URL> --metrics
 
 # Save a redacted evidence bundle when a stall or continuity error fires
-streamtop <URL> --evidence-dir ./evidence --evidence-segments 2
+streamtop <URL> -E ./evidence --evidence-segments 2
+
+# Run the streams in an agent config
+streamtop agent.toml
 ```
+
+Short forms. The long spellings keep working, so existing scripts do not change.
+
+| Long | Short |
+| --- | --- |
+| `streamtop check` / `streamtop scte35` | `streamtop c` / `streamtop s` |
+| `--summary`, `--summary-format`, `--timeout` | `-s`, `-f` (or `--format`), `-t` |
+| `--grid`, `--compare`, `--agent`, `--profile`, `--export` | `-g`, `-c`, `-a`, `-p`, `-e` |
+| `--full-segment`, `--tr101290`, `--probe-sei`, `--probe-drm` | `-F`, `-T`, `--sei`, `--drm` |
+| `--evidence-dir`, `--webhook`, `--prometheus`, `--user-agent` | `-E`, `-w`, `--metrics`, `--ua` |
+| `check --alive-out`, `--fail-on-dead`, `--strict`, `--concurrency` | `-a`, `-d`, `-s`, `-j` |
+| `scte35 --json`, `--ignore-crc` | `-j`, `-i` |
+
+`-t`, `-H`, and `-A` work before or after a subcommand (`streamtop -t 5 c list.m3u` and `streamtop c list.m3u -t 5` are the same). `--vod` without a value uses the URL argument (`streamtop URL --vod`).
 
 Input can be an HLS playlist (`.m3u8`), a DASH manifest (`.mpd`), an IPTV channel list (`.m3u`, `.json`, `.yaml`), or a WHEP endpoint. `streamtop --help` lists all options. `streamtop completions <bash|zsh|fish|elvish|powershell>` prints a completion script and `streamtop man` prints the man page.
 
