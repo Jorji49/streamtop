@@ -529,6 +529,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    let command_line = default_metrics_port(command_line.into_iter().map(Into::into).collect());
     let matches = Cli::command()
         .try_get_matches_from(command_line)
         .map_err(InvocationError::Clap)?;
@@ -552,6 +553,32 @@ where
         Command::Completions(args) => Invocation::Completions(args),
         Command::Man(args) => Invocation::Man(args),
     })
+}
+
+/// `--prometheus` takes an optional port, and clap would read a following URL as
+/// that port. When the next argument is not a port number, spell the default
+/// out: `streamtop --metrics URL` means `--metrics=9184 URL`.
+fn default_metrics_port(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        let bare = arg == "--prometheus" || arg == "--metrics";
+        let next_is_port = args
+            .peek()
+            .and_then(|next| next.to_str())
+            .is_some_and(|next| !next.is_empty() && next.bytes().all(|b| b.is_ascii_digit()));
+        if bare && !next_is_port {
+            let mut joined = arg;
+            joined.push("=9184");
+            out.push(joined);
+        } else {
+            out.push(arg);
+        }
+        if out.last().is_some_and(|last| last == "--") {
+            out.extend(args.by_ref());
+        }
+    }
+    out
 }
 
 /// Monitor-mode conveniences, applied after clap parsing:
@@ -976,6 +1003,8 @@ mod tests {
             &["streamtop", "--vod", "URL"][..],
             &["streamtop", "--audit", "list.m3u"][..],
             &["streamtop", "URL", "--metrics"][..],
+            &["streamtop", "--metrics", "URL"][..],
+            &["streamtop", "--prometheus", "URL", "--grid"][..],
         ] {
             assert!(
                 matches!(parse(argv), Ok(Invocation::Monitor(_))),
@@ -1094,6 +1123,23 @@ mod tests {
         };
         assert!(cli.agent.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn metrics_before_a_url_keeps_the_url() {
+        for (argv, port) in [
+            (&["streamtop", "--metrics", "URL"][..], 9184),
+            (&["streamtop", "--prometheus", "URL"][..], 9184),
+            (&["streamtop", "--metrics", "9200", "URL"][..], 9200),
+            (&["streamtop", "--prometheus=9300", "URL"][..], 9300),
+            (&["streamtop", "URL", "--metrics"][..], 9184),
+        ] {
+            let Ok(Invocation::Monitor(cli)) = parse(argv) else {
+                panic!("expected monitor for {argv:?}");
+            };
+            assert_eq!(cli.prometheus, Some(port), "{argv:?}");
+            assert_eq!(cli.url, ["URL"], "{argv:?}");
+        }
     }
 
     #[test]

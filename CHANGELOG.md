@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.9.0] - Unreleased
+## [1.9.0] - 2026-12-06
 
 ### Changed
 
@@ -26,6 +26,7 @@
 - Segment, variant, and key URIs are resolved against the final playlist URL after redirects. A playlist served through a CDN redirect used to resolve relative segment paths against the original host.
 - When the first manifest fetch fails (5xx, a redirect loop, DNS or TLS errors), the monitor retries with backoff (doubling from the poll interval up to 30 seconds) and shows the error and the next retry in the UI. It used to stop polling until a restart. Headless `--summary` and `--export` runs keep retrying until `--timeout`, then report FAIL.
 - `EXT-X-DATERANGE` `SCTE35-OUT=0x...` hex payloads were read as Base64 and never decoded.
+- `streamtop --metrics URL` and `--prometheus URL` no longer read the URL as the port number. The port is optional (default 9184), and `--metrics 9200 URL` still sets it.
 - Help and usage errors name the program `streamtop` on Windows too, instead of `streamtop.exe`.
 
 - A relative `#EXT-X-KEY` URI (for example `URI="key.bin"`) is resolved against the playlist URL before the AES-128 key is fetched. It used to fail with "relative URL without a base".
