@@ -452,6 +452,67 @@ fn attr_quoted(line: &str, key: &str) -> Option<String> {
     )
 }
 
+/// CRC-32/MPEG-2 (polynomial 0x04C11DB7, initial value 0xFFFFFFFF, no
+/// reflection, no final XOR), the checksum MPEG-2 PSI and SCTE-35 sections use.
+pub fn crc32_mpeg2(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in data {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x04C1_1DB7
+            };
+        }
+    }
+    crc
+}
+
+/// Result of checking the `CRC_32` field at the end of a `splice_info_section`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scte35Crc {
+    /// The stored `CRC_32` matches the section bytes.
+    Valid,
+    /// The stored `CRC_32` does not match the section bytes.
+    Mismatch { stored: u32, computed: u32 },
+    /// The input is shorter than `3 + section_length`, so the `CRC_32` field
+    /// is missing or cut off.
+    Truncated {
+        declared_len: usize,
+        actual_len: usize,
+    },
+}
+
+/// Check the `CRC_32` of a `splice_info_section`. Bytes after
+/// `3 + section_length` (for example MPEG-TS stuffing) are ignored.
+pub fn check_scte35_crc(data: &[u8]) -> Scte35Crc {
+    if data.len() < 3 {
+        return Scte35Crc::Truncated {
+            declared_len: 3,
+            actual_len: data.len(),
+        };
+    }
+    let section_length = ((usize::from(data[1]) & 0x0f) << 8) | usize::from(data[2]);
+    let declared_len = 3 + section_length;
+    // A section must hold at least its 3-byte header and the 4-byte CRC.
+    if declared_len < 7 || data.len() < declared_len {
+        return Scte35Crc::Truncated {
+            declared_len,
+            actual_len: data.len(),
+        };
+    }
+    let body = &data[..declared_len - 4];
+    let tail = &data[declared_len - 4..declared_len];
+    let stored = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+    let computed = crc32_mpeg2(body);
+    if stored == computed {
+        Scte35Crc::Valid
+    } else {
+        Scte35Crc::Mismatch { stored, computed }
+    }
+}
+
 pub fn parse_scte35_bytes(data: &[u8]) -> Option<SpliceInfoSection> {
     if data.len() > crate::models::MAX_SCTE35_BYTES {
         return None;
@@ -1076,5 +1137,57 @@ mod cli_tests {
         assert_eq!(sec.break_auto_return, Some(true));
         assert!((sec.break_duration_secs.unwrap() - 60.293_566_666).abs() < 1e-3);
         assert!(render_text(&sec).contains("out_of_network      yes"));
+    }
+
+    #[test]
+    fn crc32_mpeg2_check_value() {
+        // Standard check value for CRC-32/MPEG-2 over "123456789".
+        assert_eq!(crc32_mpeg2(b"123456789"), 0x0376_E6E7);
+    }
+
+    #[test]
+    fn crc_valid_for_reference_sections() {
+        for b64 in [INSERT_B64, TS_B64] {
+            let bytes = decode_scte35_payload(b64).expect("decode");
+            assert_eq!(check_scte35_crc(&bytes), Scte35Crc::Valid, "{b64}");
+        }
+    }
+
+    #[test]
+    fn crc_mismatch_when_a_byte_flips() {
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        bytes[20] ^= 0x01;
+        assert!(matches!(
+            check_scte35_crc(&bytes),
+            Scte35Crc::Mismatch { .. }
+        ));
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        match check_scte35_crc(&bytes) {
+            Scte35Crc::Mismatch { stored, computed } => assert_ne!(stored, computed),
+            other => panic!("expected mismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crc_ignores_trailing_stuffing() {
+        let mut bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        bytes.extend_from_slice(&[0xff; 8]);
+        assert_eq!(check_scte35_crc(&bytes), Scte35Crc::Valid);
+    }
+
+    #[test]
+    fn crc_reports_truncated_sections() {
+        let bytes = decode_scte35_payload(INSERT_B64).expect("decode");
+        assert!(matches!(
+            check_scte35_crc(&bytes[..bytes.len() - 2]),
+            Scte35Crc::Truncated { .. }
+        ));
+        assert!(matches!(check_scte35_crc(&[]), Scte35Crc::Truncated { .. }));
+        assert!(matches!(
+            check_scte35_crc(&[0xfc, 0x00, 0x01, 0x00]),
+            Scte35Crc::Truncated { .. }
+        ));
     }
 }

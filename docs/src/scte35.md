@@ -34,6 +34,6 @@ grep -m1 OATCLS playlist.m3u8 | streamtop scte35 -
 streamtop scte35 --json "/DA0AAAAAAAA///wBQb+cr0AUAAeAhxDVUVJSAAAjn/PAAGlmbAICAAAAAAsoKGKNAIAmsnRfg=="
 ```
 
-The text output covers `splice_insert`, `time_signal`, `splice_schedule`, `splice_null`, and `bandwidth_reservation`, and each segmentation descriptor (event id, type, duration, UPID, segment numbers, delivery flags). `--json` prints the same fields as the summary JSON. The command exits 1 when the bytes are not a valid `splice_info_section`.
+The text output covers `splice_insert`, `time_signal`, `splice_schedule`, `splice_null`, and `bandwidth_reservation`, and each segmentation descriptor (event id, type, duration, UPID, segment numbers, delivery flags). `--json` prints the same fields as the summary JSON. The command checks the section's `CRC_32` (CRC-32/MPEG-2) and exits 1 when the bytes are not a valid `splice_info_section`, when the CRC does not match, or when the input stops before the end that `section_length` declares. On a CRC problem the decode is still printed and the reason goes to stderr; `--ignore-crc` keeps the warning but exits 0.
 
 It does not verify the CRC, decrypt encrypted sections, or encode new cues. For encoding and injection, see [threefive](https://github.com/superkabuki/threefive) or TSDuck.
