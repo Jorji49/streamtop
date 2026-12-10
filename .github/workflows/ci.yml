@@ -58,7 +58,7 @@ jobs:
 
       - name: Verify release metadata versions
         if: runner.os == 'Linux'
-        run: python3 scripts/verify_release.py
+        run: python3 scripts/verify_release.py --skip-winget
 
   msrv:
     name: msrv (rust-version 1.88)
@@ -108,6 +108,7 @@ jobs:
         run: |
           chmod +x tests/e2e_verify.sh
           bash tests/e2e_verify.sh
+          python3 tests/e2e/verify_delivery_outages.py target/release/streamtop
 
   e2e-windows:
     name: e2e hermetic (Windows)
@@ -134,7 +135,9 @@ jobs:
 
       - name: Run E2E verification (PowerShell)
         shell: pwsh
-        run: ./tests/e2e_verify.ps1
+        run: |
+          ./tests/e2e_verify.ps1
+          python tests/e2e/verify_delivery_outages.py target/release/streamtop.exe
 
   audit:
     name: cargo audit

@@ -10,6 +10,7 @@
     "ok",
     "health_score",
     "health_label",
+    "health_scope",
     "status",
     "latency",
     "cdn",
@@ -24,11 +25,26 @@
   ],
   "properties": {
     "schema": { "const": "streamtop.summary.v1" },
-    "schema_version": { "const": 7 },
+    "schema_version": { "const": 8 },
     "verdict": { "enum": ["PASS", "FAIL"] },
     "ok": { "type": "boolean" },
     "health_score": { "type": "integer", "minimum": 0, "maximum": 100 },
     "health_label": { "type": "string" },
+    "health_scope": { "const": "delivery" },
+    "outages": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["detected_unix_ms", "duration_ms", "recovered_unix_ms"],
+        "additionalProperties": false,
+        "properties": {
+          "detected_unix_ms": { "type": "integer" },
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "recovered_unix_ms": { "type": ["integer", "null"] }
+        }
+      }
+    },
     "status": { "enum": ["LIVE", "DEGRADED", "ERROR", "VOD"] },
     "latency": { "type": "string" },
     "cdn": { "type": "string" },

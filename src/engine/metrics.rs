@@ -22,7 +22,7 @@ use crate::engine::channel_stats::channel_dropped_total;
 use crate::engine::redact::redact_url;
 use crate::engine::ManifestPoller;
 use crate::models::{
-    CdnStats, DiagCategory, LatencyState, StreamEvent, StreamStatusKind, EVENT_CHANNEL_CAPACITY,
+    CdnStats, LatencyState, StreamEvent, StreamStatusKind, EVENT_CHANNEL_CAPACITY,
 };
 use crate::ui::app::SessionOpts;
 
@@ -263,7 +263,7 @@ pub fn update_metrics(snap: &mut MetricsSnapshot, event: &StreamEvent) {
             }
         }
         StreamEvent::Finding(f) => {
-            if f.category == DiagCategory::Stalling {
+            if f.rule == "ORIGIN_STALL" {
                 snap.origin_stalls_total = snap.origin_stalls_total.saturating_add(1);
             }
             if let Some(reason) = &f.reason {

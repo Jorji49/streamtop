@@ -12,6 +12,7 @@ use tokio::time::{timeout, Instant};
 
 use crate::engine::channel_stats::channel_dropped_total;
 use crate::engine::metrics::MetricsSnapshot;
+use crate::engine::outage::{OutageEpisode, OutageHistory};
 use crate::engine::poller::DiagnosticOpts;
 use crate::engine::redact::redact_url;
 use crate::engine::ManifestPoller;
@@ -23,7 +24,7 @@ use crate::ui::app::SessionOpts;
 
 /// Stable machine-readable schema id for `--summary --summary-format json`.
 pub const SUMMARY_SCHEMA: &str = "streamtop.summary.v1";
-pub const SUMMARY_SCHEMA_VERSION: u32 = 7;
+pub const SUMMARY_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SummaryFormat {
@@ -49,6 +50,11 @@ pub struct SummaryJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dl_to_dur_ratio: Option<f32>,
     pub origin_stalls: u32,
+    /// Session-local episodes, oldest to newest. Active episodes have no recovery time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outages: Vec<OutageEpisode>,
+    /// The health score measures delivery, not decoded audio or video.
+    pub health_scope: &'static str,
     pub critical_rfc_errors: u32,
     pub url: String,
     pub errors: u32,
@@ -121,6 +127,8 @@ pub fn build_summary_json(
         last_http_status,
         dl_to_dur_ratio,
         origin_stalls,
+        outages: Vec::new(),
+        health_scope: "delivery",
         critical_rfc_errors,
         url: redact_url(url),
         errors,
@@ -138,6 +146,53 @@ pub fn build_summary_json(
         part_dl_duration_ratio,
         last_error: last_error.map(|e| crate::engine::redact::redact_text(&e)),
     }
+}
+
+/// Emit the standard JSON envelope even when input discovery itself fails.
+pub fn print_input_failure_json(url: &str, error: &color_eyre::eyre::Report) -> Result<ExitCode> {
+    let status = error
+        .downcast_ref::<crate::engine::poller::ProbeHttpError>()
+        .map(|e| e.0)
+        .or_else(|| {
+            error
+                .downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status)
+                .map(|c| c.as_u16())
+        });
+    let health = HealthReport {
+        score: 0,
+        label: "No data".into(),
+        deductions: Vec::new(),
+    };
+    let payload = build_summary_json(
+        url,
+        false,
+        &health,
+        "ERROR",
+        &LatencyState::Unknown,
+        "UNKNOWN".into(),
+        None,
+        status,
+        None,
+        0,
+        0,
+        1,
+        false,
+        0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(format!("{error:#}")),
+    );
+    println!("{}", serde_json::to_string(&payload)?);
+    Ok(ExitCode::from(1))
 }
 
 #[allow(clippy::too_many_lines)] // one headless run and its report
@@ -206,7 +261,8 @@ pub async fn run_summary(
     let mut last_http_status: Option<u16> = None;
     let mut last_dl_to_dur_ratio: Option<f32> = None;
     let mut errors = 0u32;
-    let mut origin_stalls = 0u32;
+    let mut outages = OutageHistory::default();
+    let mut saw_stall_signal = false;
     let mut critical_rfc_errors = 0u32;
     let mut saw_segment = false;
     let mut g2g_total_ms: Option<i64> = None;
@@ -246,6 +302,12 @@ pub async fn run_summary(
                     }
                 }
                 StreamEvent::Segment(s) => {
+                    if matches!(s.http_status, 200 | 206) {
+                        outages.observe_progress(
+                            std::time::Instant::now(),
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                    }
                     saw_segment = true;
                     last_ttfb = Some(s.ttfb_ms);
                     last_dl_to_dur_ratio = s.dl_to_dur_ratio;
@@ -269,12 +331,24 @@ pub async fn run_summary(
                     if !duplicate {
                         spec_findings.push(f.clone());
                     }
-                    if f.category == DiagCategory::Stalling {
-                        origin_stalls = origin_stalls.saturating_add(1);
+                    saw_stall_signal |= f.category == DiagCategory::Stalling;
+                    if f.rule == "ORIGIN_STALL" {
+                        outages.observe_stall(
+                            std::time::Instant::now(),
+                            chrono::Utc::now().timestamp_millis(),
+                        );
                     }
                     if f.category == DiagCategory::Rfc && f.severity == DiagSeverity::Error {
                         critical_rfc_errors = critical_rfc_errors.saturating_add(1);
                     }
+                }
+                StreamEvent::RequestFailure {
+                    message,
+                    http_status,
+                } => {
+                    errors = errors.saturating_add(1);
+                    last_http_status = http_status.or(last_http_status);
+                    last_error = Some(message);
                 }
                 StreamEvent::Error(msg) => {
                     errors = errors.saturating_add(1);
@@ -318,14 +392,21 @@ pub async fn run_summary(
             deductions: vec!["no media segment was fetched".into()],
         };
     }
+    let origin_stalls = outages.total();
     let ok = matches!(status.kind, StreamStatusKind::Live | StreamStatusKind::Vod)
         && health.score >= 85
         && critical_rfc_errors == 0
-        && origin_stalls == 0
+        && !saw_stall_signal
         && http_ok
         && saw_segment;
 
-    let status_label = status.kind.label();
+    let status_label = if status.kind == StreamStatusKind::Live
+        && (outages.is_active() || (!saw_segment && last_error.is_some()))
+    {
+        "DEGRADED"
+    } else {
+        status.kind.label()
+    };
 
     let spec_violations = if spec_findings.is_empty() {
         None
@@ -340,7 +421,7 @@ pub async fn run_summary(
 
     match format {
         SummaryFormat::Json => {
-            let payload = build_summary_json(
+            let mut payload = build_summary_json(
                 &url,
                 ok,
                 &health,
@@ -367,6 +448,7 @@ pub async fn run_summary(
                 last_part_rtf,
                 last_error.clone(),
             );
+            payload.outages = outages.snapshot(std::time::Instant::now());
             println!("{}", serde_json::to_string(&payload)?);
         }
         SummaryFormat::Text => {
@@ -374,7 +456,7 @@ pub async fn run_summary(
             let color = if ok { Color::Green } else { Color::Red };
             crate::engine::term_color::print_colored(verdict, color);
             println!(
-                "  SHI={:>3} ({})  status={}  latency={}  CDN={}  TTFB={}  HTTP={}  stalls={}  rfc_err={}  url={}",
+                "  delivery={:>3} ({})  status={}  latency={}  CDN={}  TTFB={}  HTTP={}  stalls={}  rfc_err={}  url={}",
                 health.score,
                 health.label,
                 status_label,
@@ -480,7 +562,10 @@ mod tests {
         let schema: serde_json::Value =
             serde_json::from_str(include_str!("../../schemas/summary.v1.json")).unwrap();
         assert_eq!(schema["title"], SUMMARY_SCHEMA);
-        assert_eq!(schema["properties"]["schema_version"]["const"], 7);
+        assert_eq!(
+            schema["properties"]["schema_version"]["const"],
+            SUMMARY_SCHEMA_VERSION
+        );
 
         let health = HealthReport::perfect();
         let payload = build_summary_json(

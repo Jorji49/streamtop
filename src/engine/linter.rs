@@ -23,6 +23,7 @@ pub struct SpecLinter {
     last_highest_seq: Option<u64>,
     last_refresh_at: Option<Instant>,
     last_new_segment_at: Option<Instant>,
+    origin_stall_reported: bool,
     last_discontinuity_seq: Option<u64>,
     recent_ttfb: Vec<u64>,
     cdn: CdnStats,
@@ -211,10 +212,11 @@ impl SpecLinter {
 
         self.last_new_segment_at = Some(now);
         self.flags.origin_stall = false;
+        self.origin_stall_reported = false;
     }
 
     pub fn check_stalling(&mut self, target_duration: u64, now: Instant) {
-        if target_duration == 0 {
+        if target_duration == 0 || self.origin_stall_reported {
             return;
         }
         let Some(last) = self.last_new_segment_at else {
@@ -226,6 +228,7 @@ impl SpecLinter {
         }
         let elapsed = now.duration_since(last).as_secs_f64();
         if elapsed > limit_secs {
+            self.origin_stall_reported = true;
             self.flags.origin_stall = true;
             self.push(
                 DiagCategory::Stalling,

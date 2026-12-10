@@ -28,6 +28,7 @@ pub mod multi_cdn;
 pub mod network_trace;
 pub mod num;
 pub mod otel;
+pub mod outage;
 pub mod playlist_parser;
 pub mod poller;
 pub mod pssh;

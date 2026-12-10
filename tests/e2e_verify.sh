@@ -212,10 +212,10 @@ OUT=$(run_summary "$DASH_URL" --probe-headers --probe-drm) || true
 if [[ -f "${OUT:-}" ]]; then
   pass "DASH summary schema valid"
   SV=$(json_get ".schema_version" "$OUT")
-  if [[ "$SV" == "7" ]]; then
-    pass "summary schema v7"
+  if [[ "$SV" == "8" ]]; then
+    pass "summary schema v8"
   else
-    fail "expected schema_version 7, got $SV"
+    fail "expected schema_version 8, got $SV"
   fi
 fi
 

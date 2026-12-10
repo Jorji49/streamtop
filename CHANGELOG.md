@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.10.0]
+
+### Added
+
+- Live HLS and DASH summaries track up to 32 distinct delivery outages, including detection time, elapsed duration, and recovery time when new media arrives. Grid tiles show waiting or stalled delivery and separate outage counts from alarms.
+
+### Changed
+
+- Summary JSON now uses schema version 8 and identifies the score as delivery health, not decoded playback quality. Consumers that validate against schema version 7 should update their schema before upgrading.
+
+### Fixed
+
+- Headless manifest failures still produce a JSON report. Segment fetch failures report the last known HTTP status and a redacted error.
+- Finite VOD no longer reports a live buffer risk score.
+
 ## [1.9.0] - 2026-12-06
 
 ### Changed

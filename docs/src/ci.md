@@ -16,7 +16,7 @@ streamtop <URL> --summary --summary-format json --timeout 10
 
 Any failed condition returns FAIL and a non-zero exit code. On FAIL the text output adds a `last_error:` line and the JSON adds `last_error` when a fetch or parse failed. If no segment was fetched, the score is 0 with the label `No data`.
 
-The JSON contract is `streamtop.summary.v1`; the schema is `schemas/summary.v1.json` and `schema_version` is currently 7. Version 7 added the `VOD` status and the `last_error` field.
+The JSON contract is `streamtop.summary.v1`; the schema is `schemas/summary.v1.json` and `schema_version` is currently 8. The score covers delivery, not decoded audio/video. Manifest and segment failures include a redacted reason and the last known HTTP status. `origin_stalls` counts distinct outages; `outages` contains up to 32 observations with detection time, elapsed duration in milliseconds, and recovery time (null if active at the end of the run). Detection is observed after the configured threshold, not a claim about the exact start of an outage.
 
 Colors are used only when stdout is a terminal and `NO_COLOR` is not set.
 

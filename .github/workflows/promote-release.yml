@@ -11,6 +11,11 @@ on:
         description: Release version without v prefix
         required: true
         type: string
+      publish_winget:
+        description: Update WinGet as part of this promotion
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -62,6 +67,7 @@ jobs:
       - name: Prepare and verify assets
         env:
           VERSION: ${{ inputs.version }}
+          PUBLISH_WINGET: ${{ inputs.publish_winget }}
         run: |
           test "$VERSION" = "$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
           mkdir release
@@ -69,7 +75,9 @@ jobs:
             -name 'streamtop-*.zip' -o \
             -name 'streamtop-*.tar.gz' \
             \) -exec cp -t release {} +
-          python3 scripts/verify_release.py --assets-dir release
+          args=()
+          if [ "$PUBLISH_WINGET" != true ]; then args+=(--skip-winget); fi
+          python3 scripts/verify_release.py --assets-dir release "${args[@]}"
           (cd release && sha256sum -- streamtop-* > SHA256SUMS)
 
       - name: Wait for tag CI (crates.io publish) to finish
@@ -144,6 +152,7 @@ jobs:
           fi
 
   winget:
+    if: inputs.publish_winget
     needs: promote
     uses: ./.github/workflows/winget.yml
     with:

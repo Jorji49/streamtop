@@ -1652,6 +1652,11 @@ pub enum StreamEvent {
         message: String,
     },
     Error(String),
+    /// A failed media request, including its HTTP status when available.
+    RequestFailure {
+        message: String,
+        http_status: Option<u16>,
+    },
     /// Multi-CDN skew matrix update (`--multi-cdn`).
     MultiCdnSkew(MultiCdnSkewReport),
     /// Active transport / ALPN snapshot for TUI status bar.

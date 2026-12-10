@@ -1,6 +1,6 @@
 [package]
 name = "streamtop"
-version = "1.9.0"
+version = "1.10.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Terminal HLS, DASH, and IPTV stream monitor with wire probes, TR 101 290, SCTE-35, and Prometheus metrics"
@@ -64,7 +64,7 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 serde_norway = "0.9"
 futures = "0.3"
 arboard = { version = "3", optional = true }
