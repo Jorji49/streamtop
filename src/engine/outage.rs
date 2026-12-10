@@ -3,6 +3,7 @@ use std::{collections::VecDeque, time::Instant};
 
 const KEEP: usize = 32;
 
+#[allow(clippy::struct_field_names)] // The JSON fields make their millisecond units explicit.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OutageEpisode {
     pub detected_unix_ms: i64,
@@ -18,7 +19,7 @@ pub struct OutageHistory {
 }
 
 impl OutageHistory {
-    pub fn observe_stall(&mut self, now: Instant, unix_ms: i64) {
+    pub const fn observe_stall(&mut self, now: Instant, unix_ms: i64) {
         if self.active.is_none() {
             self.active = Some((now, unix_ms));
             self.total = self.total.saturating_add(1);

@@ -820,7 +820,6 @@ impl App {
                     self.findings.drain(0..drain);
                 }
             }
-            StreamEvent::WireProbe(_) => {}
             StreamEvent::Tr101290(r) => self.tr101290 = r,
             StreamEvent::SeiProbe(s) => self.sei_probe = s,
             StreamEvent::Log {
@@ -828,7 +827,8 @@ impl App {
                 category,
                 message,
             } => self.push_log(level, category, message),
-            StreamEvent::RequestFailure { .. } => {} // The poller also emits a readable log.
+            // The poller also emits a readable log for request failures.
+            StreamEvent::WireProbe(_) | StreamEvent::RequestFailure { .. } => {}
             StreamEvent::Error(message) => {
                 self.push_log(LogLevel::Error, DiagCategory::Info, message);
             }

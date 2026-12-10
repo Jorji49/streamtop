@@ -88,22 +88,7 @@ impl ManifestPoller {
                 }
                 Err(err) => {
                     consecutive_errors = consecutive_errors.saturating_add(1);
-                    let msg = format!("{err:#}");
-                    if let Some(http) = err.downcast_ref::<super::ProbeHttpError>() {
-                        self.send_event(StreamEvent::RequestFailure {
-                            message: msg.clone(),
-                            http_status: Some(http.0),
-                        });
-                    } else {
-                        self.send_event(StreamEvent::Error(msg.clone()));
-                    }
-                    self.emit_log(LogLevel::Error, DiagCategory::Info, msg.clone());
-                    let status = if consecutive_errors >= 3 {
-                        StreamStatus::error(msg)
-                    } else {
-                        StreamStatus::degraded(msg)
-                    };
-                    self.send_event(StreamEvent::Status(status));
+                    self.report_dash_poll_failure(&err, consecutive_errors);
                 }
             }
 
@@ -138,6 +123,25 @@ impl ManifestPoller {
             });
             sleep(wait).await;
         }
+    }
+
+    fn report_dash_poll_failure(&self, err: &color_eyre::eyre::Report, consecutive_errors: u32) {
+        let msg = format!("{err:#}");
+        if let Some(http) = err.downcast_ref::<super::ProbeHttpError>() {
+            self.send_event(StreamEvent::RequestFailure {
+                message: msg.clone(),
+                http_status: Some(http.0),
+            });
+        } else {
+            self.send_event(StreamEvent::Error(msg.clone()));
+        }
+        self.emit_log(LogLevel::Error, DiagCategory::Info, msg.clone());
+        let status = if consecutive_errors >= 3 {
+            StreamStatus::error(msg)
+        } else {
+            StreamStatus::degraded(msg)
+        };
+        self.send_event(StreamEvent::Status(status));
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one MPD refresh: parse, diagnostics and segment probe

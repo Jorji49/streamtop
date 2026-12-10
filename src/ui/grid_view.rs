@@ -804,14 +804,13 @@ fn draw_tile(frame: &mut Frame, tile: &TileState, area: Rect, selected: bool) {
         .last_segment
         .as_ref()
         .map_or_else(|| "-".to_string(), |seg| seg.http_status.to_string());
-    let alarm = tile
-        .last_alarm
-        .as_deref()
-        .unwrap_or(if tile.last_segment.is_some() {
+    let alarm = tile.last_alarm.as_deref().unwrap_or_else(|| {
+        if tile.last_segment.is_some() {
             "ok"
         } else {
             "Waiting for a segment"
-        });
+        }
+    });
     let context = match tile.outages.latest(std::time::Instant::now()) {
         Some(episode) if episode.recovered_unix_ms.is_none() => {
             format!("Origin stalled for {}s", episode.duration_ms / 1000)
