@@ -303,11 +303,13 @@ impl ManifestPoller {
         } else {
             vbuf.on_new_segment(segment.duration, elapsed);
         }
-        if vbuf.stall_risk_pct > 0 || vbuf.rebuffer_probability_pct > 0 {
-            self.emit_log(LogLevel::Warn, DiagCategory::Buffer, vbuf.display());
-        }
-        for w in lint_abr_player(vbuf) {
-            self.emit_log(LogLevel::Warn, DiagCategory::Abr, w);
+        if estimated_ms.is_some() {
+            if vbuf.stall_risk_pct > 0 || vbuf.rebuffer_probability_pct > 0 {
+                self.emit_log(LogLevel::Warn, DiagCategory::Buffer, vbuf.display());
+            }
+            for w in lint_abr_player(vbuf) {
+                self.emit_log(LogLevel::Warn, DiagCategory::Abr, w);
+            }
         }
 
         // `estimated_ms` is None for playlists without a live edge (EXT-X-ENDLIST).
@@ -412,7 +414,9 @@ impl ManifestPoller {
         self.send_event(StreamEvent::WireProbe(wire));
         self.send_event(StreamEvent::Segment(metrics.clone()));
         self.send_event(StreamEvent::Latency(latency));
-        self.send_event(StreamEvent::Buffer(*vbuf));
+        if estimated_ms.is_some() {
+            self.send_event(StreamEvent::Buffer(*vbuf));
+        }
         self.send_event(StreamEvent::Variants(variants.clone()));
 
         if metrics.dl_to_dur_state() == Some(crate::models::DlToDurState::Draining) {
@@ -559,7 +563,8 @@ impl ManifestPoller {
                     &headers,
                     &[],
                 );
-                return Err(eyre!("segment HTTP {code} - {}", redact_url(url)));
+                return Err(super::ProbeHttpError(code))
+                    .wrap_err_with(|| format!("segment request failed - {}", redact_url(url)));
             }
             let cdn = parse_cdn_headers_http(&resp.headers);
             let total = resp.body.len() as u64;
@@ -623,7 +628,8 @@ impl ManifestPoller {
                 &headers,
                 &[],
             );
-            return Err(eyre!("segment HTTP {status} - {}", redact_url(url)));
+            return Err(super::ProbeHttpError(code))
+                .wrap_err_with(|| format!("segment request failed - {}", redact_url(url)));
         }
         let cdn = parse_cdn_headers(response.headers());
         let chunked = reqwest_headers_chunked(response.headers());
@@ -722,7 +728,8 @@ impl ManifestPoller {
                     &headers,
                     &[],
                 );
-                return Err(eyre!("probe HTTP {code} - {}", redact_url(url)));
+                return Err(super::ProbeHttpError(code))
+                    .wrap_err_with(|| format!("probe request failed - {}", redact_url(url)));
             }
             let cdn = parse_cdn_headers_http(&resp.headers);
             let declared = resp
@@ -794,7 +801,8 @@ impl ManifestPoller {
                 &headers,
                 &[],
             );
-            return Err(eyre!("probe HTTP {status} - {}", redact_url(url)));
+            return Err(super::ProbeHttpError(code))
+                .wrap_err_with(|| format!("probe request failed - {}", redact_url(url)));
         }
 
         let cdn = parse_cdn_headers(response.headers());

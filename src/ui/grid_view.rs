@@ -30,6 +30,7 @@ use crate::engine::agent::{
 use crate::engine::evidence::{
     alarm_from_event, label_from_url, AlarmKind, AlarmState, EvidenceHandle,
 };
+use crate::engine::outage::OutageHistory;
 use crate::engine::poller::DiagnosticOpts;
 use crate::engine::session_poller::apply_session_doh;
 use crate::engine::ManifestPoller;
@@ -220,6 +221,9 @@ pub struct TileState {
     pub last_alarm: Option<String>,
     pub last_kind: Option<AlarmKind>,
     alarm_state: AlarmState,
+    outages: OutageHistory,
+    seen_status: bool,
+    segment_failed: bool,
 }
 
 impl TileState {
@@ -237,6 +241,9 @@ impl TileState {
             last_alarm: None,
             last_kind: None,
             alarm_state: AlarmState::default(),
+            outages: OutageHistory::default(),
+            seen_status: false,
+            segment_failed: false,
         }
     }
 
@@ -247,22 +254,65 @@ impl TileState {
             self.last_alarm = Some(fit(&alarm.message, 80));
         }
         match event {
-            StreamEvent::Status(status) => self.status = status,
+            StreamEvent::Status(status) => {
+                self.seen_status = true;
+                self.status = status;
+            }
             StreamEvent::Variants(v) if !v.is_empty() => self.variants = v,
-            StreamEvent::Segment(seg) => self.last_segment = Some(seg),
+            StreamEvent::Segment(seg) => {
+                if matches!(seg.http_status, 200 | 206) {
+                    self.segment_failed = false;
+                    self.outages.observe_progress(
+                        std::time::Instant::now(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
+                self.last_segment = Some(seg);
+            }
             StreamEvent::Latency(latency) => self.latency = latency,
             StreamEvent::Finding(f) => {
+                if f.rule == "ORIGIN_STALL" {
+                    self.outages.observe_stall(
+                        std::time::Instant::now(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
                 if f.severity == DiagSeverity::Error {
                     self.error_count = self.error_count.saturating_add(1);
                 }
             }
+            StreamEvent::RequestFailure { message, .. } => {
+                self.segment_failed = true;
+                self.error_count = self.error_count.saturating_add(1);
+                self.last_alarm = Some(fit(&message, 80));
+            }
             StreamEvent::Error(_) => {
+                self.seen_status = true;
                 self.error_count = self.error_count.saturating_add(1);
                 self.status =
                     StreamStatus::error(self.last_alarm.clone().unwrap_or_else(|| "error".into()));
             }
             StreamEvent::Tr101290(report) => self.cc_errors = report.cc_errors,
             _ => {}
+        }
+    }
+
+    const fn display_status(&self) -> &'static str {
+        if self.outages.is_active() && matches!(self.status.kind, StreamStatusKind::Live) {
+            "STALL"
+        } else if self.segment_failed
+            && matches!(
+                self.status.kind,
+                StreamStatusKind::Live | StreamStatusKind::Vod
+            )
+        {
+            "DEGRADED"
+        } else if !self.seen_status
+            || (self.last_segment.is_none() && matches!(self.status.kind, StreamStatusKind::Live))
+        {
+            "WAIT"
+        } else {
+            self.status.kind.label()
         }
     }
 
@@ -696,7 +746,7 @@ fn draw_list_row(frame: &mut Frame, tile: &TileState, area: Rect, selected: bool
     let line = format!(
         "{mark}{} {} {} {} err {}",
         fit(&tile.id, 16),
-        tile.status.kind.label(),
+        tile.display_status(),
         tile.bitrate_label(),
         tile.latency_label(),
         tile.error_count
@@ -730,7 +780,7 @@ fn draw_tile(frame: &mut Frame, tile: &TileState, area: Rect, selected: bool) {
     let label = format!(
         " {} {} ",
         fit(&tile.id, area.width.saturating_sub(12) as usize),
-        tile.status.kind.label()
+        tile.display_status()
     );
     let block = Block::default()
         .borders(Borders::ALL)
@@ -754,15 +804,37 @@ fn draw_tile(frame: &mut Frame, tile: &TileState, area: Rect, selected: bool) {
         .last_segment
         .as_ref()
         .map_or_else(|| "-".to_string(), |seg| seg.http_status.to_string());
-    let alarm = tile.last_alarm.as_deref().unwrap_or("ok");
+    let alarm = tile
+        .last_alarm
+        .as_deref()
+        .unwrap_or(if tile.last_segment.is_some() {
+            "ok"
+        } else {
+            "Waiting for a segment"
+        });
+    let context = match tile.outages.latest(std::time::Instant::now()) {
+        Some(episode) if episode.recovered_unix_ms.is_none() => {
+            format!("Origin stalled for {}s", episode.duration_ms / 1000)
+        }
+        Some(episode)
+            if tile.last_kind == Some(AlarmKind::Stall)
+                && tile.status.kind == StreamStatusKind::Live
+                && !tile.segment_failed =>
+        {
+            format!("Origin recovered after {}s", episode.duration_ms / 1000)
+        }
+        _ => alarm.to_string(),
+    };
     let lines = [
         format!("{}  {}", tile.bitrate_label(), tile.latency_label()),
         format!("seq {seq}  http {http}"),
         format!(
-            "err {}  cc {}  alarms {}",
-            tile.error_count, tile.cc_errors, tile.alarm_count
+            "err {}  cc {}  outages {}",
+            tile.error_count,
+            tile.cc_errors,
+            tile.outages.total()
         ),
-        alarm.to_string(),
+        context,
     ];
     let text: Vec<Line> = lines
         .iter()
@@ -823,6 +895,22 @@ fn tile_rect(area: Rect, cols: usize, rows: usize, slot: usize) -> Rect {
 }
 
 const fn status_color(tile: &TileState) -> Color {
+    if tile.outages.is_active() && matches!(tile.status.kind, StreamStatusKind::Live) {
+        return Color::Yellow;
+    }
+    if tile.segment_failed
+        && matches!(
+            tile.status.kind,
+            StreamStatusKind::Live | StreamStatusKind::Vod
+        )
+    {
+        return Color::Yellow;
+    }
+    if !tile.seen_status
+        || (tile.last_segment.is_none() && matches!(tile.status.kind, StreamStatusKind::Live))
+    {
+        return Color::DarkGray;
+    }
     match tile.status.kind {
         StreamStatusKind::Live => Color::Green,
         StreamStatusKind::Vod => Color::Cyan,

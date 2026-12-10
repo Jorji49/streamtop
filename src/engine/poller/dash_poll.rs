@@ -46,10 +46,8 @@ impl ManifestPoller {
             let elapsed = now.duration_since(buffer_clock).as_secs_f64();
             buffer_clock = now;
             vbuf.drain_elapsed(elapsed);
-            self.send_event(StreamEvent::Buffer(vbuf));
-
-            if target_duration > 0 && !is_static {
-                linter.check_stalling(target_duration, now);
+            if !is_static && probe_seq > 0 {
+                self.send_event(StreamEvent::Buffer(vbuf));
             }
 
             match self
@@ -91,7 +89,14 @@ impl ManifestPoller {
                 Err(err) => {
                     consecutive_errors = consecutive_errors.saturating_add(1);
                     let msg = format!("{err:#}");
-                    self.send_event(StreamEvent::Error(msg.clone()));
+                    if let Some(http) = err.downcast_ref::<super::ProbeHttpError>() {
+                        self.send_event(StreamEvent::RequestFailure {
+                            message: msg.clone(),
+                            http_status: Some(http.0),
+                        });
+                    } else {
+                        self.send_event(StreamEvent::Error(msg.clone()));
+                    }
                     self.emit_log(LogLevel::Error, DiagCategory::Info, msg.clone());
                     let status = if consecutive_errors >= 3 {
                         StreamStatus::error(msg)
@@ -106,10 +111,15 @@ impl ManifestPoller {
                 self.send_event(StreamEvent::AbrHealth(abr_health.clone()));
             }
 
+            if !is_static {
+                linter.check_stalling(target_duration, Instant::now());
+            }
             self.flush_findings(&mut linter);
             linter.clear_rfc_flag_if_clean();
             let health = apply_abr_penalty(linter.compute_health(), &abr_health);
-            self.send_event(StreamEvent::Buffer(vbuf));
+            if !is_static && probe_seq > 0 {
+                self.send_event(StreamEvent::Buffer(vbuf));
+            }
             self.send_event(StreamEvent::Health(health));
             self.send_event(StreamEvent::CdnStats(linter.cdn_stats()));
 
@@ -327,7 +337,6 @@ impl ManifestPoller {
 
         if should_probe {
             let seq = *probe_seq;
-            linter.on_new_segment(seq, seg_hint, target.max(1), false, 0, Instant::now());
 
             let fetch = if self.probe_headers {
                 self.probe_segment(&probe_url).await?
@@ -335,6 +344,7 @@ impl ManifestPoller {
                 self.download_segment(&probe_url).await?
             };
 
+            linter.on_new_segment(seq, seg_hint, target.max(1), false, 0, Instant::now());
             linter.on_cdn_headers(&fetch.cdn, fetch.ttfb_ms, seq);
 
             let kbps = if fetch.probed {
@@ -365,7 +375,9 @@ impl ManifestPoller {
             } else {
                 vbuf.on_new_segment(seg_hint, wall);
             }
-            self.send_event(StreamEvent::Buffer(*vbuf));
+            if summary.type_live {
+                self.send_event(StreamEvent::Buffer(*vbuf));
+            }
             for w in lint_abr_player(vbuf) {
                 self.emit_log(LogLevel::Warn, DiagCategory::Abr, w);
             }

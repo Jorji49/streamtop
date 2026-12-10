@@ -828,6 +828,7 @@ impl App {
                 category,
                 message,
             } => self.push_log(level, category, message),
+            StreamEvent::RequestFailure { .. } => {} // The poller also emits a readable log.
             StreamEvent::Error(message) => {
                 self.push_log(LogLevel::Error, DiagCategory::Info, message);
             }

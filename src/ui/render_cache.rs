@@ -221,7 +221,7 @@ impl UiRenderCache {
             ),
             Span::raw(" "),
             Span::styled(
-                format!(" linter {:>3} {} ", app.health.score, app.health.label),
+                format!(" delivery {:>3} {} ", app.health.score, app.health.label),
                 Style::default()
                     .fg(score_fg)
                     .bg(score_back)

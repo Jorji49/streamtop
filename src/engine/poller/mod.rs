@@ -419,3 +419,15 @@ seg.ts
         );
     }
 }
+
+/// HTTP status retained through error context for machine-readable reporting.
+#[derive(Debug)]
+pub struct ProbeHttpError(pub u16);
+
+impl std::fmt::Display for ProbeHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for ProbeHttpError {}

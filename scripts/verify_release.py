@@ -32,6 +32,7 @@ def match(path: Path, pattern: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--assets-dir", type=Path)
+    parser.add_argument("--skip-winget", action="store_true", help="Verify release channels without changing the existing WinGet package")
     args = parser.parse_args()
 
     cargo_version = match(ROOT / "Cargo.toml", r'^version = "([^"]+)"')
@@ -41,12 +42,16 @@ def main() -> int:
             r'(?ms)^name = "streamtop"\s+version = "([^"]+)"',
         ),
         "Scoop": match(ROOT / "bucket/streamtop.json", r'"version":\s*"([^"]+)"'),
-        "Winget": match(
-            ROOT / "dist/winget/Jorji49.streamtop.yaml",
-            r"^PackageVersion:\s*(\S+)",
-        ),
         "AUR": match(ROOT / "dist/aur/PKGBUILD", r"^pkgver=(\S+)"),
     }
+    winget_files = [
+        ROOT / "dist/winget/Jorji49.streamtop.installer.yaml",
+        ROOT / "dist/winget/Jorji49.streamtop.locale.en-US.yaml",
+    ]
+    if not args.skip_winget:
+        versions["Winget"] = match(
+            ROOT / "dist/winget/Jorji49.streamtop.yaml", r"^PackageVersion:\s*(\S+)"
+        )
     failures = [
         f"{name}: {version} != {cargo_version}"
         for name, version in versions.items()
@@ -54,8 +59,7 @@ def main() -> int:
     ]
     for path in [
         ROOT / "bucket/streamtop.json",
-        ROOT / "dist/winget/Jorji49.streamtop.installer.yaml",
-        ROOT / "dist/winget/Jorji49.streamtop.locale.en-US.yaml",
+        *([] if args.skip_winget else winget_files),
     ]:
         text = path.read_text(encoding="utf-8")
         for found in re.findall(r"(?:v|PackageVersion:\s*)(\d+\.\d+\.\d+)", text):
@@ -68,8 +72,8 @@ def main() -> int:
         path.read_text(encoding="utf-8", errors="replace")
         for path in [
             ROOT / "bucket/streamtop.json",
-            ROOT / "dist/winget/Jorji49.streamtop.installer.yaml",
             ROOT / "dist/aur/PKGBUILD",
+            *([] if args.skip_winget else winget_files),
         ]
     )
     if "PLACEHOLDER" in tracked_text:
@@ -92,14 +96,12 @@ def main() -> int:
             scoop = json.loads((ROOT / "bucket/streamtop.json").read_text())["architecture"][
                 "64bit"
             ]["hash"].lower()
-            winget = match(
-                ROOT / "dist/winget/Jorji49.streamtop.installer.yaml",
-                r"^    InstallerSha256:\s*(\S+)",
-            ).lower()
             if scoop != actual:
                 failures.append(f"Scoop hash mismatch: {scoop} != {actual}")
-            if winget != actual:
-                failures.append(f"Winget hash mismatch: {winget} != {actual}")
+            if not args.skip_winget:
+                winget = match(winget_files[0], r"^    InstallerSha256:\s*(\S+)").lower()
+                if winget != actual:
+                    failures.append(f"Winget hash mismatch: {winget} != {actual}")
         if linux.is_file():
             actual = sha256(linux)
             aur = match(

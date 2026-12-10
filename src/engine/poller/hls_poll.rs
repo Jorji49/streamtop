@@ -84,13 +84,11 @@ impl ManifestPoller {
             let elapsed = now.duration_since(buffer_clock).as_secs_f64();
             buffer_clock = now;
             vbuf.drain_elapsed(elapsed);
-            self.send_event(StreamEvent::Buffer(vbuf));
-
-            // A playlist with EXT-X-ENDLIST never grows, so "no new segment" is expected.
-            if target_duration > 0 && !ll_hls_state.ended {
-                linter.check_stalling(target_duration, now);
+            if !ll_hls_state.ended && last_seen_seq.is_some() {
+                self.send_event(StreamEvent::Buffer(vbuf));
             }
 
+            // A playlist with EXT-X-ENDLIST never grows, so "no new segment" is expected.
             match self
                 .poll_once(
                     &mut media_url,
@@ -148,10 +146,15 @@ impl ManifestPoller {
                 self.send_event(StreamEvent::Variants(cached_variants.clone()));
             }
 
+            if !ll_hls_state.ended {
+                linter.check_stalling(target_duration, Instant::now());
+            }
             self.flush_findings(&mut linter);
             linter.clear_rfc_flag_if_clean();
             let health = apply_abr_penalty(linter.compute_health(), &abr_health);
-            self.send_event(StreamEvent::Buffer(vbuf));
+            if !ll_hls_state.ended && last_seen_seq.is_some() {
+                self.send_event(StreamEvent::Buffer(vbuf));
+            }
             self.send_event(StreamEvent::Health(health));
             self.send_event(StreamEvent::CdnStats(linter.cdn_stats()));
 
@@ -696,15 +699,6 @@ impl ManifestPoller {
 
         for (i, segment) in media.segments.iter().enumerate().skip(start_idx) {
             let seq = base_seq + i as u64;
-            linter.on_new_segment(
-                seq,
-                segment.duration,
-                media.target_duration,
-                segment.discontinuity,
-                media.discontinuity_sequence,
-                Instant::now(),
-            );
-
             match self
                 .process_segment(
                     media_url,
@@ -718,13 +712,31 @@ impl ManifestPoller {
                 )
                 .await
             {
-                Ok(()) => *last_seen_seq = Some(seq),
-                Err(err) => {
-                    self.emit_log(
-                        LogLevel::Warn,
-                        DiagCategory::Segment,
-                        format!("Segment {seq} download failed: {err:#}"),
+                Ok(()) => {
+                    linter.on_new_segment(
+                        seq,
+                        segment.duration,
+                        media.target_duration,
+                        segment.discontinuity,
+                        media.discontinuity_sequence,
+                        Instant::now(),
                     );
+                    *last_seen_seq = Some(seq);
+                }
+                Err(err) => {
+                    let message = format!("Segment {seq} download failed: {err:#}");
+                    self.send_event(StreamEvent::RequestFailure {
+                        http_status: err
+                            .downcast_ref::<super::ProbeHttpError>()
+                            .map(|e| e.0)
+                            .or_else(|| {
+                                err.downcast_ref::<reqwest::Error>()
+                                    .and_then(reqwest::Error::status)
+                                    .map(|code| code.as_u16())
+                            }),
+                        message: message.clone(),
+                    });
+                    self.emit_log(LogLevel::Warn, DiagCategory::Segment, message);
                     // Do not advance last_seen_seq - retry this seq on the next cycle.
                 }
             }

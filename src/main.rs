@@ -22,7 +22,7 @@ use streamtop::engine::grafana::{export_grafana_dashboard, GRAFANA_DASHBOARD_FIL
 use streamtop::engine::metrics::run_prometheus;
 use streamtop::engine::playlist_parser::{detect_and_parse, ParsedInput};
 use streamtop::engine::poller::build_http_client;
-use streamtop::engine::summary::run_summary;
+use streamtop::engine::summary::{print_input_failure_json, run_summary, SummaryFormat};
 use streamtop::engine::vod::run_vod;
 use streamtop::models::ChannelEntry;
 use streamtop::ui::app::{restore_terminal_global, SessionOpts};
@@ -344,9 +344,24 @@ async fn main() -> Result<ExitCode> {
         });
     }
 
-    let (origin, body, content_type) = load_input(&client, input_url).await?;
-    let parsed = detect_and_parse(&origin, &body, content_type.as_deref())
-        .wrap_err("failed to detect input type (HLS / DASH / IPTV / catalog)")?;
+    let summary_json = cli.summary
+        && SummaryFormat::from(cli.summary_format) == SummaryFormat::Json
+        && !export_plan.wants_any()
+        && metrics_port.is_none()
+        && !cli.audit
+        && !budget.active();
+    let (origin, body, content_type) = match load_input(&client, input_url).await {
+        Ok(input) => input,
+        Err(error) if summary_json => return print_input_failure_json(input_url, &error),
+        Err(error) => return Err(error),
+    };
+    let parsed = match detect_and_parse(&origin, &body, content_type.as_deref())
+        .wrap_err("failed to detect input type (HLS / DASH / IPTV / catalog)")
+    {
+        Ok(parsed) => parsed,
+        Err(error) if summary_json => return print_input_failure_json(input_url, &error),
+        Err(error) => return Err(error),
+    };
 
     let want_export = export_plan.wants_curl_or_har();
 

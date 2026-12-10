@@ -126,7 +126,14 @@ pub async fn load_input(client: &Client, input: &str) -> Result<(String, Vec<u8>
             .wrap_err_with(|| format!("failed to fetch {input}"))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(eyre!("HTTP {status} - {input}"));
+            return Err(streamtop::engine::poller::ProbeHttpError(status.as_u16())).wrap_err_with(
+                || {
+                    format!(
+                        "manifest HTTP {status} - {}",
+                        streamtop::engine::redact::redact_url(input)
+                    )
+                },
+            );
         }
         let content_type = response
             .headers()
