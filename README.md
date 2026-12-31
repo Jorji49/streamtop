@@ -1,17 +1,20 @@
 # streamtop
 
-Terminal monitor for live HLS, DASH, and IPTV streams: segment timing, codec data read from the wire, SCTE-35 markers, and health scores, without a browser or GUI player.
+streamtop is a Rust CLI and terminal UI for anyone diagnosing live HLS, DASH, and IPTV streams, showing segment timing, codec data, SCTE-35 markers, and health scores without a browser or GUI player.
 
 [![Crates.io](https://img.shields.io/crates/v/streamtop?style=flat-square)](https://crates.io/crates/streamtop)
 [![Release](https://img.shields.io/github/v/release/Jorji49/streamtop?style=flat-square)](https://github.com/Jorji49/streamtop/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[![Release downloads](https://img.shields.io/github/downloads/Jorji49/streamtop/total?label=release%20downloads&style=flat-square)](https://github.com/Jorji49/streamtop/releases)
+[![Homebrew](https://img.shields.io/badge/Homebrew-Jorji49%2Ftap-blue?style=flat-square)](https://github.com/Jorji49/homebrew-tap/blob/main/Formula/streamtop.rb)
+[![AUR](https://img.shields.io/aur/version/streamtop-bin?style=flat-square)](https://aur.archlinux.org/packages/streamtop-bin)
 
 <img width="1200" alt="streamtop HLS DASH IPTV terminal dashboard demo" src="https://github.com/user-attachments/assets/f4fbb3e2-f572-4003-bb5d-b22cbba52a80" />
 
 ## Install
 
 ```bash
-cargo install streamtop                          # or: cargo binstall streamtop
+cargo binstall streamtop                         # or: cargo install streamtop
 brew tap Jorji49/tap && brew install streamtop   # macOS and Linux
 docker run -it --rm ghcr.io/jorji49/streamtop:latest <URL>
 ```
